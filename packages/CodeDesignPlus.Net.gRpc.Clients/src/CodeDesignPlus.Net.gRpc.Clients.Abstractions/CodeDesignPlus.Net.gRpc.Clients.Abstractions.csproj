@@ -36,6 +36,7 @@
     <PackageReference Include="Google.Protobuf" Version="3.31.1" />
 	<PackageReference Include="Grpc.Net.Client" Version="2.71.0" />
     <PackageReference Include="Grpc.Net.ClientFactory" Version="2.71.0" />
+    <PackageReference Include="NodaTime.Serialization.SystemTextJson" Version="1.3.0" />
     <PackageReference Include="Grpc.Tools" Version="2.72.0">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
@@ -43,6 +44,9 @@
   </ItemGroup>
 
   <ItemGroup>  
+    <Protobuf Include="Protos\notifications.proto" GrpcServices="Client">
+      <Link>Protos\notifications.proto</Link>
+    </Protobuf>
     <Protobuf Include="Protos\payment.proto" GrpcServices="Client">
       <Link>Protos\payment.proto</Link>
     </Protobuf>
@@ -52,9 +56,31 @@
     <Protobuf Include="Protos\tenant.proto" GrpcServices="Client">
       <Link>Protos\tenant.proto</Link>
     </Protobuf>
+    <Protobuf Include="Protos\currency.proto" GrpcServices="Client">
+      <Link>Protos\currency.proto</Link>
+    </Protobuf>
+    <Protobuf Include="Protos\country.proto" GrpcServices="Client">
+      <Link>Protos\country.proto</Link>
+    </Protobuf>
+    <Protobuf Include="Protos\licenses.proto" GrpcServices="Client">
+      <Link>Protos\licenses.proto</Link>
+    </Protobuf>
+    <Protobuf Include="Protos\modules.proto" GrpcServices="Client">
+      <Link>Protos\modules.proto</Link>
+    </Protobuf>
+    <Protobuf Include="Protos\emails.proto" GrpcServices="Client">
+      <Link>Protos\emails.proto</Link>
+    </Protobuf>
+    <Protobuf Include="Protos\filestorage.proto" GrpcServices="Client">
+      <Link>Protos\filestorage.proto</Link>
+    </Protobuf>
+    <Protobuf Include="Protos\electronicinvoicing.proto" GrpcServices="Client">
+      <Link>Protos\electronicinvoicing.proto</Link>
+    </Protobuf>
   </ItemGroup>
   
   <ItemGroup>
     <ProjectReference Include="..\..\..\CodeDesignPlus.Net.Security\src\CodeDesignPlus.Net.Security.Abstractions\CodeDesignPlus.Net.Security.Abstractions.csproj" />
+    <ProjectReference Include="..\..\..\CodeDesignPlus.Net.ValueObjects\src\CodeDesignPlus.Net.ValueObjects\CodeDesignPlus.Net.ValueObjects.csproj" />
   </ItemGroup>
 </Project>

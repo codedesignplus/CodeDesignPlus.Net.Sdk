@@ -325,6 +325,45 @@ public class RepositoryBaseTest
     }
 
     [Fact]
+    public async Task DeleteByTenantAsync_DocumentsOfSeveralTenants_DeletesOnlyThatTenant()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var purged = Guid.NewGuid();
+        var kept = Guid.NewGuid();
+
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entities = new List<Client>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Purged 1", IsActive = true, Tenant = purged },
+            new() { Id = Guid.NewGuid(), Name = "Purged 2", IsActive = true, Tenant = purged },
+            new() { Id = Guid.NewGuid(), Name = "Purged 3", IsActive = false, Tenant = purged },
+            new() { Id = Guid.NewGuid(), Name = "Kept", IsActive = true, Tenant = kept },
+        };
+
+        await repository.CreateRangeAsync(entities, cancellationToken);
+
+        // Act
+        var deleted = await repository.DeleteByTenantAsync<Client>(purged, cancellationToken);
+
+        // Assert
+        Assert.Equal(3, deleted);
+        Assert.Equal(0, await collection.CountDocumentsAsync(x => x.Tenant == purged, cancellationToken: cancellationToken));
+        Assert.Equal(1, await collection.CountDocumentsAsync(x => x.Tenant == kept, cancellationToken: cancellationToken));
+    }
+
+    [Fact]
+    public async Task DeleteByTenantAsync_EmptyTenant_Throws()
+    {
+        // Arrange
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<CodeDesignPlus.Net.Mongo.Exceptions.MongoException>(() => repository.DeleteByTenantAsync<Client>(Guid.Empty, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task UpdateAsync_WhenEntityIsValid_ReturnTrue()
     {
         // Arrange
@@ -438,7 +477,7 @@ public class RepositoryBaseTest
     }
 
     [Fact]
-    public async Task TransactionAsync_ThrowException_CommitFailed()
+    public async Task TransactionAsync_ThrowException_WritesNothing()
     {
         // Arrange
         var cancellationToken = CancellationToken.None;
@@ -453,21 +492,32 @@ public class RepositoryBaseTest
         };
 
         // Act
-        await repository.TransactionAsync(async (database, session) =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.TransactionAsync(async (database, session) =>
         {
             var clientCollection = database.GetCollection<Client>(typeof(Client).Name);
 
             await clientCollection.InsertOneAsync(session, entity, cancellationToken: cancellationToken);
 
-            throw new Exception("Custom Message");
-        }, cancellationToken);
-
+            throw new InvalidOperationException("Custom Message");
+        }, cancellationToken));
 
         // Assert
         var result = await collection.Find(x => x.Id == entity.Id).FirstOrDefaultAsync(cancellationToken);
 
         Assert.Null(result);
-        this.loggerMock.VerifyLogging("Failed to execute transaction", LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task TransactionAsync_ThrowException_ReachesTheCaller()
+    {
+        // Arrange: el handler no puede seguir como si hubiera guardado (pendings/415).
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => repository.TransactionAsync((database, session) => throw new InvalidOperationException("Custom Message"), CancellationToken.None));
+
+        // Assert
+        Assert.Equal("Custom Message", Assert.IsType<InvalidOperationException>(exception).Message);
     }
 
     [Fact]
@@ -592,11 +642,11 @@ public class RepositoryBaseTest
         }, cancellationToken);
 
         // Assert
+        // Se compara el total, que es lo que ordena. Comparar el Id dependia de que ninguna otra prueba hubiera
+        // insertado antes otra copia de los mismos pedidos (mismo total, otro Id) en la base compartida.
         var result = data.Data.First();
-        var order = orders.First();
-        Assert.NotNull(order);
         Assert.NotNull(result);
-        Assert.Equal(result.Id, order.Id);
+        Assert.Equal(orders.Min(x => x.Total), result.Total);
     }
 
     [Fact]
@@ -666,6 +716,141 @@ public class RepositoryBaseTest
         Assert.NotNull(result);
         Assert.NotEmpty(result.Data);
         Assert.Contains(result.Data, x => x.Id == product.Id);
+    }
+
+    // The scope is joined to the parsed criteria, not to its text: an |or| in the filter cannot widen it (pendings/403).
+    [Fact]
+    public async Task MatchingAsync_WithScopeAndOrInCriteria_ReturnsOnlyScopedDocuments()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new OrderRepository(serviceProvider, this.options, new Mock<ILogger<OrderRepository>>().Object);
+
+        var mine = Guid.NewGuid();
+        var other = Guid.NewGuid();
+
+        var orders = new List<Order>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Scoped 1", Total = 10, Tenant = mine },
+            new() { Id = Guid.NewGuid(), Name = "Scoped 2", Total = 20, Tenant = mine },
+            new() { Id = Guid.NewGuid(), Name = "Scoped 1", Total = 30, Tenant = other },
+            new() { Id = Guid.NewGuid(), Name = "Scoped 3", Total = 40, Tenant = mine },
+        };
+
+        await repository.CreateRangeAsync(orders, cancellationToken);
+
+        Expression<Func<Order, bool>> scope = x => x.Tenant == mine;
+
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria
+        {
+            Filters = "name=Scoped 2|or|name=Scoped 1",
+            OrderBy = "total",
+            OrderType = Core.Abstractions.Models.Criteria.OrderTypes.Ascending,
+            Limit = 10
+        };
+
+        // Act
+        var result = await repository.MatchingAsync(criteria, scope, Guid.Empty, cancellationToken);
+
+        // Assert
+        Assert.Equal(new[] { orders[0].Id, orders[1].Id }, result.Data.Select(x => x.Id));
+    }
+
+    [Fact]
+    public async Task MatchingAsync_WithScopeAndOrInCriteria_CountsOnlyScopedDocuments()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new OrderRepository(serviceProvider, this.options, new Mock<ILogger<OrderRepository>>().Object);
+
+        var mine = Guid.NewGuid();
+
+        var orders = new List<Order>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Scoped 1", Total = 10, Tenant = mine },
+            new() { Id = Guid.NewGuid(), Name = "Scoped 1", Total = 20, Tenant = Guid.NewGuid() },
+            new() { Id = Guid.NewGuid(), Name = "Scoped 2", Total = 30, Tenant = Guid.NewGuid() },
+        };
+
+        await repository.CreateRangeAsync(orders, cancellationToken);
+
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria { Filters = "name=Scoped 1|or|name=Scoped 2" };
+
+        // Act
+        var result = await repository.MatchingAsync(criteria, Builders<Order>.Filter.Eq(x => x.Tenant, mine), Guid.Empty, cancellationToken);
+
+        // Assert
+        Assert.Equal(1, result.TotalCount);
+    }
+
+    [Fact]
+    public async Task MatchingAsync_WithNullScope_ThrowsArgumentNullException()
+    {
+        // Arrange
+        var repository = new OrderRepository(serviceProvider, this.options, new Mock<ILogger<OrderRepository>>().Object);
+
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria { Filters = "name=Scoped 1" };
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentNullException>(() => repository.MatchingAsync<Order>(criteria, (FilterDefinition<Order>)null!, Guid.Empty, CancellationToken.None));
+    }
+
+    // La pagina devuelta tiene que decir lo que se pidio. Skip y Limit son distintos a proposito: si se cruzan al
+    // construir la Pagination (paso desde que existe, pendings/023), la prueba falla.
+    [Fact]
+    public async Task MatchingAsync_WhenCriteriaHasPaging_ReturnsTheRequestedSkipAndLimit()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new OrderRepository(serviceProvider, this.options, new Mock<ILogger<OrderRepository>>().Object);
+
+        // Sin datos propios: lo que se comprueba es la pagina que se devuelve, no las filas.
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria { Filters = "name^=Order", Skip = 1, Limit = 2 };
+
+        // Act
+        var result = await repository.MatchingAsync<Order>(criteria, cancellationToken);
+
+        // Assert
+        Assert.Equal(1, result.Skip);
+        Assert.Equal(2, result.Limit);
+    }
+
+    [Fact]
+    public async Task MatchingAsync_WithProjection_WhenCriteriaHasPaging_ReturnsTheRequestedSkipAndLimit()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new OrderRepository(serviceProvider, this.options, new Mock<ILogger<OrderRepository>>().Object);
+
+        // Sin datos propios: lo que se comprueba es la pagina que se devuelve, no las filas.
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria { Filters = "name^=Order", Skip = 1, Limit = 2 };
+
+        // Act
+        var result = await repository.MatchingAsync<Order, Order>(criteria, x => new Order { Id = x.Id, Name = x.Name }, cancellationToken);
+
+        // Assert
+        Assert.Equal(1, result.Skip);
+        Assert.Equal(2, result.Limit);
+    }
+
+    [Fact]
+    public async Task MatchingAsync_WithSubCollection_WhenCriteriaHasPaging_ReturnsTheRequestedSkipAndLimit()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new OrderRepository(serviceProvider, this.options, new Mock<ILogger<OrderRepository>>().Object);
+        var orders = OrderData.GetOrders();
+        await repository.CreateRangeAsync(orders, cancellationToken);
+        var order = orders.First(x => x.Name == "Order 1");
+
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria { Filters = "name^=Product", Skip = 1, Limit = 2 };
+
+        // Act
+        var result = await repository.MatchingAsync<Order, ProductEntity>(order.Id, criteria, x => x.Products, cancellationToken);
+
+        // Assert
+        Assert.Equal(1, result.Skip);
+        Assert.Equal(2, result.Limit);
     }
 
     [Fact]
@@ -816,6 +1001,206 @@ public class RepositoryBaseTest
         // Assert
         Assert.Contains(result, c => c.Name == "Alice3");
         Assert.Contains(result, c => c.Name == "Bob3");
+    }
+
+    [Fact]
+    public async Task FindAsync_WhenEntityIsDeleted_ReturnsNull()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "SoftDeletedClient",
+            IsActive = true,
+            IsDeleted = true
+        };
+
+        await repository.CreateAsync(entity, cancellationToken);
+
+        // Act
+        var result = await repository.FindAsync<Client>(entity.Id, cancellationToken);
+
+        // Assert
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task ExistsAsync_WhenEntityIsDeleted_ReturnsFalse()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "SoftDeletedClient",
+            IsActive = true,
+            IsDeleted = true
+        };
+
+        await repository.CreateAsync(entity, cancellationToken);
+
+        // Act
+        var result = await repository.ExistsAsync<Client>(entity.Id, cancellationToken);
+
+        // Assert
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task MatchingAsync_WhenSomeEntitiesAreDeleted_ExcludesDeletedFromResults()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var activeEntity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "ActiveForMatching",
+            IsActive = true,
+            IsDeleted = false
+        };
+
+        var deletedEntity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "DeletedForMatching",
+            IsActive = true,
+            IsDeleted = true
+        };
+
+        await repository.CreateRangeAsync([activeEntity, deletedEntity], cancellationToken);
+
+        var criteria = new Core.Abstractions.Models.Criteria.Criteria
+        {
+            Filters = "name~=ForMatching"
+        };
+
+        // Act
+        var result = await repository.MatchingAsync<Client>(criteria, cancellationToken);
+
+        // Assert
+        Assert.Contains(result.Data, x => x.Id == activeEntity.Id);
+        Assert.DoesNotContain(result.Data, x => x.Id == deletedEntity.Id);
+    }
+
+    [Fact]
+    public async Task ChangeStateAsync_WhenEntityIsDeleted_DoesNotModify()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "SoftDeletedForChangeState",
+            IsActive = true,
+            IsDeleted = true
+        };
+
+        await repository.CreateAsync(entity, cancellationToken);
+
+        // Act
+        await repository.ChangeStateAsync<Client>(entity.Id, false, cancellationToken);
+
+        // Assert
+        var result = await collection.Find(x => x.Id == entity.Id).FirstOrDefaultAsync(cancellationToken);
+
+        Assert.NotNull(result);
+        Assert.True(result.IsActive);
+        Assert.True(result.IsDeleted);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_WhenEntityIsDeleted_DoesNotUpdate()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "OriginalName",
+            IsActive = true,
+            IsDeleted = true
+        };
+
+        await repository.CreateAsync(entity, cancellationToken);
+
+        // Act
+        entity.Name = "UpdatedName";
+        await repository.UpdateAsync(entity, cancellationToken);
+
+        // Assert
+        var result = await collection.Find(x => x.Id == entity.Id).FirstOrDefaultAsync(cancellationToken);
+
+        Assert.NotNull(result);
+        Assert.Equal("OriginalName", result.Name);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_PersistsSoftDelete_WhenCalledWithIsDeletedTrue()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "EntityToSoftDelete",
+            IsActive = true,
+            IsDeleted = false
+        };
+
+        await repository.CreateAsync(entity, cancellationToken);
+
+        // Act
+        entity.IsDeleted = true;
+        await repository.UpdateAsync(entity, cancellationToken);
+
+        // Assert
+        var result = await collection.Find(x => x.Id == entity.Id).FirstOrDefaultAsync(cancellationToken);
+
+        Assert.NotNull(result);
+        Assert.True(result.IsDeleted);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_WhenEntityIsDeleted_StillOverwrites()
+    {
+        // Arrange
+        var cancellationToken = CancellationToken.None;
+        var repository = new ClientRepository(serviceProvider, this.options, loggerMock.Object);
+
+        var entity = new Client()
+        {
+            Id = Guid.NewGuid(),
+            Name = "DeletedForUpsert",
+            IsActive = true,
+            IsDeleted = true
+        };
+
+        await repository.CreateAsync(entity, cancellationToken);
+
+        // Act
+        entity.Name = "RestoredByUpsert";
+        entity.IsDeleted = false;
+        await repository.UpsertAsync(entity, cancellationToken);
+
+        // Assert
+        var result = await collection.Find(x => x.Id == entity.Id).FirstOrDefaultAsync(cancellationToken);
+
+        Assert.NotNull(result);
+        Assert.Equal("RestoredByUpsert", result.Name);
+        Assert.False(result.IsDeleted);
     }
 
 }

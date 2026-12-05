@@ -1,4 +1,6 @@
-﻿using CodeDesignPlus.Net.Security.Middlewares;
+using CodeDesignPlus.Net.PubSub.Abstractions;
+using CodeDesignPlus.Net.PubSub.Abstractions.Snapshots;
+using CodeDesignPlus.Net.Security.Middlewares;
 using CodeDesignPlus.Net.Security.MIddlewares;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -52,13 +54,26 @@ public static class ServiceCollectionExtensions
                 o.Address = securityOptions.ServerRbac;
             });
 
-            services.TryAddScoped<IRbac, Rbac>();
+            // Singleton: la carga (RefreshRbacBackgroundService) y la consulta (RbacMiddleware) comparten la lista.
+            services.TryAddSingleton<IRbac, Rbac>();
             services.AddHostedService<RefreshRbacBackgroundService>();
+
+            // El middleware de RBAC resuelve los roles por copropiedad, no por el claim. Se registra
+            // aqui tambien -y no solo con el contexto de copropiedad- para que encender el RBAC sin el
+            // otro interruptor falle al arrancar y no en la primera peticion.
+            services.AddMemoryCache();
+            services.TryAddScoped<IRoleDirectory, RoleDirectory>();
         }
 
         if (securityOptions.EnableTenantContext)
         {
+            services.AddMemoryCache();
+            services.TryAddScoped<ITenantDirectory, TenantDirectory>();
+            services.TryAddScoped<IRoleDirectory, RoleDirectory>();
             services.TryAddScoped<ITenant, Tenant>();
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<IEventScopeInitializer, TenantEventScopeInitializer>());
+            // La copia descarta la foto de una copropiedad que ya no existe en vez de mandarla a los descartados (pendings/467).
+            services.TryAddScoped<ISnapshotTenantFilter, SnapshotTenantFilter>();
         }
 
         return services;
@@ -75,6 +90,9 @@ public static class ServiceCollectionExtensions
         app.UseAuthorization();
 
         var options = app.ApplicationServices.GetRequiredService<IOptions<SecurityOptions>>().Value;
+
+        if (options.EnableTenantContext)
+            app.UseMiddleware<TenantContextMiddleware>();
 
         if (options.EnableTenantContext && options.ValidateLicense)
             app.UseMiddleware<LicenseMiddleware>();
@@ -105,6 +123,8 @@ public static class ServiceCollectionExtensions
                 JwtBearerDefaults.AuthenticationScheme,
                 x =>
                 {
+                    x.MapInboundClaims = false; 
+
                     if (!string.IsNullOrEmpty(securityOptions.Authority))
                         x.Authority = securityOptions.Authority;
 
@@ -113,7 +133,8 @@ public static class ServiceCollectionExtensions
                         ValidateLifetime = securityOptions.ValidateLifetime,
                         ValidateAudience = securityOptions.ValidateAudience,
                         ValidAudiences = securityOptions.ValidAudiences,
-                        SignatureValidator = (token, _) => new JsonWebToken(token)
+                        ValidateIssuerSigningKey = certificate != null,
+                        RequireSignedTokens = certificate != null,
                     };
 
                     if (securityOptions.ValidIssuers.Count == 0)
@@ -121,11 +142,8 @@ public static class ServiceCollectionExtensions
                     else
                         x.TokenValidationParameters.ValidIssuers = securityOptions.ValidIssuers;
 
-
                     if (certificate != null)
                     {
-                        x.TokenValidationParameters.ValidateIssuerSigningKey = false;
-                        x.TokenValidationParameters.RequireSignedTokens = true;
                         x.TokenValidationParameters.IssuerSigningKey = new X509SecurityKey(certificate);
                     }
 
@@ -136,7 +154,26 @@ public static class ServiceCollectionExtensions
 
                     x.Events = new JwtBearerEvents
                     {
-                        OnAuthenticationFailed = AuthenticationFailed
+                        OnAuthenticationFailed = AuthenticationFailed,
+                        OnMessageReceived = context =>
+                        {
+                            var accessToken = context.Request.Query["access_token"];
+                            var tenantFromQuery = context.Request.Query["x-tenant"];
+
+                            var path = context.HttpContext.Request.Path;
+
+                            if (path.Value.Contains("/hubs/") || path.Value.Contains("/hub/"))
+                            {
+                                if (!string.IsNullOrEmpty(accessToken))
+
+                                    context.Token = accessToken;
+
+                                if (!string.IsNullOrEmpty(tenantFromQuery))
+                                    context.Request.Headers["X-Tenant"] = tenantFromQuery.ToString();
+
+                            }
+                            return Task.CompletedTask;
+                        }
                     };
                 }
             );
@@ -151,6 +188,9 @@ public static class ServiceCollectionExtensions
     /// <returns>A task that represents the asynchronous operation.</returns>
     internal static async Task AuthenticationFailed(AuthenticationFailedContext context)
     {
+        if (context.Response.HasStarted)
+            return;
+
         var exception = context.Exception;
 
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;

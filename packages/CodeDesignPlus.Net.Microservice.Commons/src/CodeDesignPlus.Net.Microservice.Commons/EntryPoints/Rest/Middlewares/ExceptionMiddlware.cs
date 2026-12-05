@@ -1,10 +1,16 @@
+#nullable enable
+
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Net;
+using System.Text.RegularExpressions;
 using CodeDesignPlus.Net.Core.Abstractions.Options;
 using CodeDesignPlus.Net.Exceptions;
 using CodeDesignPlus.Net.Exceptions.Models;
 using CodeDesignPlus.Net.Serializers;
 using FluentValidation;
+using FluentValidation.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
@@ -23,11 +29,18 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Middlewares;
 /// <param name="options">Options for configuring the middleware.</param>
 public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddleware> logger, IHostEnvironment env, IOptions<CoreOptions> options)
 {
-    private readonly Newtonsoft.Json.JsonSerializerSettings serializerSettings = new()
+    /// <summary>
+    /// Serializer settings shared by every error response, built once and never mutated afterwards.
+    /// </summary>
+    /// <remarks> <see cref="Newtonsoft.Json.JsonSerializerSettings.Converters"/> is a
+    /// plain list: mutating it while other requests serialize corrupts it and every later error response in this
+    /// process throws a <see cref="NullReferenceException"/> inside Newtonsoft.
+    /// </remarks>
+    private static readonly Newtonsoft.Json.JsonSerializerSettings serializerSettings = JsonSerializer.CreateSettings(settings =>
     {
-        ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver(),
-        Formatting = Newtonsoft.Json.Formatting.None
-    };
+        settings.ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver();
+        settings.Formatting = Newtonsoft.Json.Formatting.None;
+    });
 
     /// <summary>
     /// Invokes the middleware to handle the HTTP context.
@@ -68,31 +81,104 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
     /// <returns>A task representing the asynchronous operation.</returns>
     private Task HandleExceptionsAsync(HttpContext context, ValidationException exception)
     {
+        if (context.Response.HasStarted)
+            return Task.CompletedTask;
+
         context.Response.ContentType = "application/problem+json";
         context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
 
         var traceId = GetTraceId(context);
 
+        var language = ErrorLanguage.Current;
+
         var problemDetails = new ProblemDetails
         {
             Type = $"{options.Value.ApiDocumentationBaseUrl}validation-error",
-            Title = "Error de validación.",
+            Title = ValidationErrors.ValidationTitle.GetMessage(language),
             Status = context.Response.StatusCode,
-            Detail = "Uno o más campos no pasaron la validación.",
+            Detail = ValidationErrors.ValidationSummary.GetMessage(language),
             Instance = traceId
         };
 
         var invalidParams = exception.Errors
-            .Select(e => new InvalidParamDetail(
-                ToCamelCase(e.PropertyName),
-                e.ErrorMessage,
-                e.ErrorCode
-            )).ToList();
+            .Select(e => Translate(e, language))
+            .ToList();
 
         problemDetails.Extensions["invalid_params"] = invalidParams;
 
-        return context.Response.WriteAsync(JsonSerializer.Serialize(problemDetails, serializerSettings));
+        return WriteProblemDetailsAsync(context, problemDetails);
     }
+
+    /// <summary>
+    /// Pasa un fallo de FluentValidation al catalogo, para que salga en el idioma de la peticion.
+    /// </summary>
+    /// <remarks>
+    /// El detalle no se pierde: <c>FormattedMessagePlaceholderValues</c> trae los valores con los que
+    /// FluentValidation compuso su mensaje —<c>MaxLength</c>, <c>ComparisonValue</c>, <c>From</c>…— y la
+    /// plantilla traducida los coloca por nombre. Sin eso, un «no puede superar los 50 caracteres» se
+    /// quedaria en un «es demasiado largo» que no dice cuanto.
+    /// <para>
+    /// Un validador que no este en la tabla conserva su mensaje original en ingles y su codigo de
+    /// FluentValidation: es preferible un texto sin traducir a uno que diga otra cosa.
+    /// </para>
+    /// </remarks>
+    private static InvalidParamDetail Translate(ValidationFailure failure, string? language)
+    {
+        var name = ToCamelCase(failure.PropertyName);
+        var error = Resolve(failure.ErrorCode);
+
+        if (error is not { } known)
+            return new InvalidParamDetail(name, failure.ErrorMessage, failure.ErrorCode);
+
+        var template = known.GetMessage(language);
+
+        return new InvalidParamDetail(name, Fill(template, failure), known.Code);
+    }
+
+    /// <summary>
+    /// Que entrada del catalogo le corresponde a un fallo de validacion.
+    /// </summary>
+    /// <remarks>
+    /// Primero se mira si la regla trae un codigo propio puesto con <c>WithErrorCode</c>. Eso es lo que
+    /// permite que una regla diga algo que la plantilla generica no sabe decir —el formato exacto de un
+    /// telefono, o que hay que indicar la torre <b>o</b> el bloque— <b>y ademas</b> se traduzca: con un
+    /// <c>WithMessage</c> el texto queda cableado en el validador y no hay idioma que valga.
+    /// <para>
+    /// Si el codigo no esta en ningun catalogo cargado no se inventa nada: se sigue con la tabla de
+    /// FluentValidation, y si tampoco, con el mensaje original.
+    /// </para>
+    /// </remarks>
+    private static Error? Resolve(string? errorCode)
+    {
+        var propio = !string.IsNullOrWhiteSpace(errorCode)
+            && errorCode.All(char.IsDigit)
+            && ErrorCatalog.Find(errorCode, ErrorCatalog.English) is not null;
+
+        return propio ? new Error(errorCode!) : ValidationErrors.FromFluentValidation(errorCode);
+    }
+
+    /// <summary>
+    /// Sustituye los <c>{Nombre}</c> de la plantilla por los valores del fallo.
+    /// </summary>
+    /// <remarks>
+    /// Se hace a mano y no con <c>string.Format</c> porque los marcadores van por nombre y no por posicion:
+    /// una plantilla traducida puede necesitarlos en otro orden, y con posiciones bastaria con que alguien
+    /// los cambiara de sitio para que el mensaje dijera una cosa por otra.
+    /// </remarks>
+    private static string Fill(string template, ValidationFailure failure)
+    {
+        var values = failure.FormattedMessagePlaceholderValues;
+
+        if (values is null || values.Count == 0)
+            return template;
+
+        return PlaceholderPattern.Replace(template, match =>
+            values.TryGetValue(match.Groups[1].Value, out var value)
+                ? Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
+                : match.Value);
+    }
+
+    private static readonly Regex PlaceholderPattern = new(@"\{(\w+)\}", RegexOptions.Compiled);
 
     /// <summary>
     /// Handles CodeDesignPlus exceptions.
@@ -102,14 +188,17 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
     /// <returns>A task representing the asynchronous operation.</returns>
     private Task HandleExceptionsAsync(HttpContext context, CodeDesignPlusException exception)
     {
+        if (context.Response.HasStarted)
+            return Task.CompletedTask;
+
         context.Response.ContentType = "application/problem+json";
         context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
 
         var traceId = GetTraceId(context);
 
-        var messageTemplate = GetMessageTemplate(exception);
+        var messageTemplate = GetMessageTemplate(exception, ErrorLanguage.Current);
 
-        var detailMessage = GetDetailMessage(exception);
+        var detailMessage = GetDetailMessage(exception, ErrorLanguage.Current);
 
         var layerName = exception.Layer.ToString().ToLowerInvariant();
 
@@ -125,7 +214,7 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
         problemDetails.Extensions["layer"] = exception.Layer.ToString();
         problemDetails.Extensions["error_code"] = exception.Code;
 
-        return context.Response.WriteAsync(JsonSerializer.Serialize(problemDetails, serializerSettings));
+        return WriteProblemDetailsAsync(context, problemDetails);
     }
 
 
@@ -137,6 +226,9 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
     /// <returns>A task representing the asynchronous operation.</returns>
     private Task HandleExceptionsAsync(HttpContext context, Exception exception)
     {
+        if (context.Response.HasStarted)
+            return Task.CompletedTask;
+
         context.Response.ContentType = "application/problem+json";
         context.Response.StatusCode = (int)HttpStatusCode.InternalServerError;
 
@@ -145,16 +237,72 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
         var problemDetails = new ProblemDetails
         {
             Type = $"{options.Value.ApiDocumentationBaseUrl}internal-error",
-            Title = "Internal Server Error",
+            Title = ValidationErrors.InternalServerErrorTitle.GetMessage(ErrorLanguage.Current),
             Status = context.Response.StatusCode,
-            Detail = "An error occurred while processing your request, please try again later or contact support.",
+            Detail = ValidationErrors.InternalServerErrorDetail.GetMessage(ErrorLanguage.Current),
             Instance = traceId
         };
 
         if (!env.IsProduction())
             problemDetails.Extensions["exception_message"] = exception.Message;
 
-        return context.Response.WriteAsync(JsonSerializer.Serialize(problemDetails, serializerSettings));
+        return WriteProblemDetailsAsync(context, problemDetails);
+    }
+
+    /// <summary>
+    /// Writes the problem details to the response, falling back to a minimal payload if serialization fails.
+    /// </summary>
+    /// <remarks>
+    /// A serialization defect must never turn a handled error into an empty 500: the exception would escape the
+    /// middleware and the caller would get no body at all.
+    /// </remarks>
+    /// <param name="context">The HTTP context.</param>
+    /// <param name="problemDetails">The problem details to write.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    private Task WriteProblemDetailsAsync(HttpContext context, ProblemDetails problemDetails)
+    {
+        string payload;
+
+        try
+        {
+            payload = JsonSerializer.Serialize(problemDetails, serializerSettings);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to serialize the problem details response for {Instance}. Falling back to a minimal payload.", problemDetails.Instance);
+
+            payload = BuildFallbackPayload(problemDetails);
+        }
+
+        return context.Response.WriteAsync(payload);
+    }
+
+    /// <summary>
+    /// Builds a minimal problem details payload without contract resolution or converters.
+    /// </summary>
+    /// <param name="problemDetails">The problem details to write.</param>
+    /// <returns>A JSON string with the essential fields of the problem details.</returns>
+    private static string BuildFallbackPayload(ProblemDetails problemDetails)
+    {
+        var buffer = new StringWriter(CultureInfo.InvariantCulture);
+
+        using (var writer = new Newtonsoft.Json.JsonTextWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("type");
+            writer.WriteValue(problemDetails.Type);
+            writer.WritePropertyName("title");
+            writer.WriteValue(problemDetails.Title);
+            writer.WritePropertyName("status");
+            writer.WriteValue(problemDetails.Status);
+            writer.WritePropertyName("detail");
+            writer.WriteValue(problemDetails.Detail);
+            writer.WritePropertyName("instance");
+            writer.WriteValue(problemDetails.Instance);
+            writer.WriteEndObject();
+        }
+
+        return buffer.ToString();
     }
 
     /// <summary>
@@ -178,8 +326,17 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
     /// </summary>
     /// <param name="exception">The CodeDesignPlusException to get the detail message for.</param>
     /// <returns>A string containing the detail message.</returns>
-    private static string GetDetailMessage(CodeDesignPlusException exception)
+    /// <param name="language">The language asked for by the client, from <c>Accept-Language</c>.</param>
+    private static string GetDetailMessage(CodeDesignPlusException exception, string? language)
     {
+        // Con un error del catalogo, el detalle es el mensaje y nada mas. La capa y el codigo ya viajan en
+        // `extensions` y en `type`: repetirlos aqui es lo que hacia que el contador leyera en su pantalla
+        // «An error occurred in the application layer - 239 (…)». Ver el pendiente 114.
+        // `Error` es un tipo por valor, asi que la propiedad es `Error?` y hay que sacar el valor: con
+        // `is not null` a secas el compilador no lo desenvuelve.
+        if (exception.Error is { } error)
+            return error.GetMessage(language);
+
         return exception.Layer switch
         {
             Layer.Domain => $"An error occurred in the domain layer - {exception.Code} ({exception.Message})",
@@ -194,16 +351,21 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
     /// This method provides a standardized message template that can be used in the problem details response.
     /// </summary>
     /// <param name="exception">The CodeDesignPlusException to get the message template for.</param>
+    /// <param name="language">The language resolved from Accept-Language; null falls back to English.</param>
     /// <returns>A string containing the message template.</returns>
-    private static string GetMessageTemplate(CodeDesignPlusException exception)
+    /// <remarks>
+    /// The title is read by a person, so it is translated like the detail. The layer still travels, untranslated, in
+    /// the <c>layer</c> extension.
+    /// </remarks>
+    private static string GetMessageTemplate(CodeDesignPlusException exception, string? language)
     {
-        return exception.Layer switch
+        var title = exception.Layer switch
         {
-            Layer.Domain => "Domain Error",
-            Layer.Infrastructure => "Infrastructure Error",
-            Layer.Application => "Application Error",
-            _ => "Internal Error Sdk CodeDesignPlus"
+            Layer.Domain or Layer.Application => ValidationErrors.BusinessErrorTitle,
+            _ => ValidationErrors.InternalProblemTitle
         };
+
+        return title.GetMessage(language);
     }
     
     /// <summary>

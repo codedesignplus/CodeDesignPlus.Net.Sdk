@@ -22,14 +22,33 @@ internal class Parser
     /// <summary>
     /// Parses the list of tokens and returns the root node of the Abstract Syntax Tree (AST).
     /// </summary>
+    /// <remarks>
+    /// The whole filter is a single expression. A condition followed by anything other than a logical operator is
+    /// rejected instead of starting a second expression: the evaluator only reads the first one, so
+    /// <c>status=0|status!=0</c> used to filter by <c>status=0</c> alone, without any error (Kappali pendings/403).
+    /// <para>
+    /// Logical operators are left-associative and share the same precedence: <c>a|or|b|and|c</c> is
+    /// <c>(a or b) and c</c>. Clients rely on it to append a scope at the end of a filter, so it is kept on purpose.
+    /// </para>
+    /// </remarks>
     /// <returns>The root node of the AST.</returns>
+    /// <exception cref="CriteriaException">Thrown when a condition is malformed or is not joined to the previous one by a logical operator.</exception>
     public AstNode Parse()
     {
+        // A non-empty filter that yields no tokens (no comparison operator anywhere) used to reach the evaluator with
+        // an empty root and fail with an index out of range, a 500.
+        if (tokens.Count == 0)
+        {
+            throw new CriteriaException(CriteriaErrors.InvalidCondition);
+        }
+
         var root = new AstNode(AstType.Expression, null, []);
 
-        while (position < tokens.Count)
+        root.Children.Add(ParseExpression());
+
+        if (position < tokens.Count)
         {
-            root.Children.Add(ParseExpression());
+            throw new CriteriaException(CriteriaErrors.MissingLogicalOperator.With(tokens[position].Value));
         }
 
         return root;
@@ -64,6 +83,6 @@ internal class Parser
             return new AstNode(AstType.Condition, $"{property}{comparisonOperator}{value}", []);
         }
 
-        throw new CriteriaException("Invalid condition format");
+        throw new CriteriaException(CriteriaErrors.InvalidCondition);
     }
 }

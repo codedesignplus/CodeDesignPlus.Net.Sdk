@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Security;
 using System.Threading.Tasks;
 using CodeDesignPlus.Net.Cache.Abstractions;
 using M = CodeDesignPlus.Net.Security.Abstractions.Models;
@@ -15,46 +14,119 @@ namespace CodeDesignPlus.Net.Security.Test.Services;
 public class TenantTest
 {
     private readonly Mock<ILogger<Tenant>> loggerMock;
-    private readonly Mock<ICacheManager> cacheManagerMock;
+    private readonly Mock<ITenantDirectory> directoryMock;
     private readonly Tenant tenantService;
 
     public TenantTest()
     {
         loggerMock = new Mock<ILogger<Tenant>>();
-        cacheManagerMock = new Mock<ICacheManager>();
-        tenantService = new Tenant(loggerMock.Object, cacheManagerMock.Object);
+        directoryMock = new Mock<ITenantDirectory>();
+        tenantService = new Tenant(loggerMock.Object, directoryMock.Object);
     }
 
+    private static Currency CreateCurrency(string code = "USD", short numericCode = 840) =>
+        Currency.Create(Guid.NewGuid(), "US Dollar", code, "$", 2, numericCode);
+
+    private static Country CreateCountry(string timezone = "America/New_York", Currency? currency = null) =>
+        Country.Create(Guid.NewGuid(), "United States", "US", "USA", 840, "+1", timezone, currency ?? CreateCurrency());
+
+    private static State CreateState() =>
+        State.Create(Guid.NewGuid(), "New York", "NY");
+
+    private static City CreateCity(string? timezone = null) =>
+        City.Create(Guid.NewGuid(), "New York", timezone);
+
+    private static Locality CreateLocality() =>
+        Locality.Create(Guid.NewGuid(), "Manhattan");
+
+    private static Neighborhood CreateNeighborhood() =>
+        Neighborhood.Create(Guid.NewGuid(), "Midtown");
+
+    private static Location CreateLocation(Country? country = null, State? state = null, City? city = null, Locality? locality = null, Neighborhood? neighborhood = null) =>
+        Location.Create(
+            country ?? CreateCountry(),
+            state ?? CreateState(),
+            city ?? CreateCity(),
+            locality ?? CreateLocality(),
+            neighborhood ?? CreateNeighborhood(),
+            "123 Main St",
+            "10001"
+        );
+
     [Fact]
-    public async Task SetTenantAsync_TenantExists_SetsTenant()
+    public async Task SetAsync_TenantExists_SetsTenant()
     {
         // Arrange
         var tenantId = Guid.NewGuid();
         var tenant = new M.Tenant { Id = tenantId };
-        cacheManagerMock.Setup(cm => cm.ExistsAsync(It.IsAny<string>())).ReturnsAsync(true);
-        cacheManagerMock.Setup(cm => cm.GetAsync<M.Tenant>(It.IsAny<string>())).ReturnsAsync(tenant);
+        directoryMock.Setup(d => d.LookupAsync(tenantId, It.IsAny<CancellationToken>())).ReturnsAsync(M.TenantLookup.Found(tenant));
 
         // Act
-        await tenantService.SetTenantAsync(tenantId);
+        await tenantService.SetAsync(tenantId);
 
         // Assert
-        cacheManagerMock.Verify(cm => cm.ExistsAsync($"Tenant:{tenantId}"), Times.Once);
-        cacheManagerMock.Verify(cm => cm.GetAsync<M.Tenant>($"Tenant:{tenantId}"), Times.Once);
+        Assert.True(tenantService.IsLoaded);
+        directoryMock.Verify(d => d.LookupAsync(tenantId, It.IsAny<CancellationToken>()), Times.Once);
         loggerMock.VerifyLogging($"Tenant loaded: {tenantId}", LogLevel.Debug, Times.Once());
     }
 
     [Fact]
-    public async Task SetTenantAsync_TenantDoesNotExist_ThrowsSecurityException()
+    public async Task SetAsync_TenantCannotBeResolved_ThrowsSecurityException()
     {
-        // Arrange
+        // Arrange: no se pudo consultar. Es una caida, y el middleware la responde con 503.
         var tenantId = Guid.NewGuid();
-        cacheManagerMock.Setup(cm => cm.ExistsAsync(It.IsAny<string>())).ReturnsAsync(false);
+        directoryMock.Setup(d => d.LookupAsync(tenantId, It.IsAny<CancellationToken>())).ReturnsAsync(M.TenantLookup.Unavailable);
 
         // Act & Assert
-        var exception = await Assert.ThrowsAsync<Security.Exceptions.SecurityException>(() => tenantService.SetTenantAsync(tenantId));
+        var exception = await Assert.ThrowsAsync<SecurityException>(() => tenantService.SetAsync(tenantId));
 
-        Assert.Equal("The tenant specified does not exist at the level of the cache.", exception.Message);
-        cacheManagerMock.Verify(cm => cm.ExistsAsync($"Tenant:{tenantId}"), Times.Once);
+        Assert.Equal($"The tenant {tenantId} could not be resolved.", exception.Message);
+        Assert.False(tenantService.IsLoaded);
+    }
+
+    [Fact]
+    public async Task SetAsync_TenantDoesNotExist_ThrowsTenantNotFoundInsteadOfAnOutage()
+    {
+        // Arrange: ms-tenants confirmo que no existe. Es una peticion mal hecha (400), no una caida (pendings/028).
+        var tenantId = Guid.NewGuid();
+        directoryMock.Setup(d => d.LookupAsync(tenantId, It.IsAny<CancellationToken>())).ReturnsAsync(M.TenantLookup.NotFound);
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<CodeDesignPlus.Net.Exceptions.CodeDesignPlusException>(() => tenantService.SetAsync(tenantId));
+
+        Assert.Equal(Errors.TenantNotFound.GetCode(), exception.Code);
+        Assert.False(tenantService.IsLoaded);
+    }
+
+    [Fact]
+    public async Task SetAsync_CalledRepeatedly_ReplacesTheLoadedTenant()
+    {
+        // Arrange: es el caso de un job recurrente que itera tenants dentro del mismo scope.
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        directoryMock.Setup(d => d.LookupAsync(first, It.IsAny<CancellationToken>())).ReturnsAsync(M.TenantLookup.Found(new M.Tenant { Id = first }));
+        directoryMock.Setup(d => d.LookupAsync(second, It.IsAny<CancellationToken>())).ReturnsAsync(M.TenantLookup.Found(new M.Tenant { Id = second }));
+
+        // Act
+        await tenantService.SetAsync(first);
+        await tenantService.SetAsync(second);
+
+        // Assert
+        Assert.True(tenantService.IsLoaded);
+        directoryMock.Verify(d => d.LookupAsync(first, It.IsAny<CancellationToken>()), Times.Once);
+        directoryMock.Verify(d => d.LookupAsync(second, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public void Members_WithoutLoadedTenant_ThrowSecurityException()
+    {
+        // Act & Assert
+        Assert.False(tenantService.IsLoaded);
+        Assert.Throws<SecurityException>(() => tenantService.Country);
+        Assert.Throws<SecurityException>(() => tenantService.Currency);
+        Assert.Throws<SecurityException>(() => tenantService.Metadata);
+        Assert.Throws<SecurityException>(() => tenantService.Modules);
+        Assert.Throws<SecurityException>(() => tenantService.LicenseIsValid());
     }
 
     [Fact]
@@ -103,6 +175,57 @@ public class TenantTest
     }
 
     [Fact]
+    public void GetLicenseStanding_LicenseExpiredBeyondGrace_IsReadOnly()
+    {
+        // Arrange
+        var now = NodaTime.SystemClock.Instance.GetCurrentInstant();
+        var tenant = new M.Tenant
+        {
+            License = new M.License
+            {
+                StartDate = now.Minus(NodaTime.Duration.FromDays(60)),
+                ExpirationDate = now.Minus(NodaTime.Duration.FromDays(16))
+            }
+        };
+        tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(tenantService, tenant);
+
+        // Act
+        var standing = tenantService.GetLicenseStanding(15);
+
+        // Assert
+        Assert.Equal(M.LicenseStatus.ReadOnly, standing.Status);
+    }
+
+    [Fact]
+    public void GetLicenseStanding_LicenseExpiredWithinGrace_IsGrace()
+    {
+        // Arrange
+        var now = NodaTime.SystemClock.Instance.GetCurrentInstant();
+        var tenant = new M.Tenant
+        {
+            License = new M.License
+            {
+                StartDate = now.Minus(NodaTime.Duration.FromDays(60)),
+                ExpirationDate = now.Minus(NodaTime.Duration.FromDays(14))
+            }
+        };
+        tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(tenantService, tenant);
+
+        // Act
+        var standing = tenantService.GetLicenseStanding(15);
+
+        // Assert
+        Assert.Equal(M.LicenseStatus.Grace, standing.Status);
+    }
+
+    [Fact]
+    public void GetLicenseStanding_WithoutLoadedTenant_ThrowsSecurityException()
+    {
+        // Act & Assert
+        Assert.Throws<SecurityException>(() => tenantService.GetLicenseStanding(15));
+    }
+
+    [Fact]
     public void GetMetadata_ValidKey_ReturnsValue()
     {
         // Arrange
@@ -126,10 +249,7 @@ public class TenantTest
     {
         // Arrange
         var key = "invalidKey";
-        var tenant = new M.Tenant
-        {
-            Metadata = []
-        };
+        var tenant = new M.Tenant { Metadata = [] };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(tenantService, tenant);
 
         // Act & Assert
@@ -160,10 +280,7 @@ public class TenantTest
     {
         // Arrange
         var key = "invalidKey";
-        var tenant = new M.Tenant
-        {
-            Metadata = []
-        };
+        var tenant = new M.Tenant { Metadata = [] };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(tenantService, tenant);
 
         // Act & Assert
@@ -176,14 +293,8 @@ public class TenantTest
     public void Country_ReturnsCountry()
     {
         // Arrange
-        var country = new M.Country { Name = "TestCountry" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                Country = country
-            }
-        };
+        var country = CreateCountry();
+        var tenant = new M.Tenant { Location = CreateLocation(country: country) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -198,14 +309,8 @@ public class TenantTest
     public void State_ReturnsState()
     {
         // Arrange
-        var state = new M.State { Name = "TestState" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                State = state
-            }
-        };
+        var state = CreateState();
+        var tenant = new M.Tenant { Location = CreateLocation(state: state) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -220,14 +325,8 @@ public class TenantTest
     public void City_ReturnsCity()
     {
         // Arrange
-        var city = new M.City { Name = "TestCity" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                City = city
-            }
-        };
+        var city = CreateCity();
+        var tenant = new M.Tenant { Location = CreateLocation(city: city) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -242,14 +341,8 @@ public class TenantTest
     public void Locality_ReturnsLocality()
     {
         // Arrange
-        var locality = new M.Locality { Name = "TestLocality" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                Locality = locality
-            }
-        };
+        var locality = CreateLocality();
+        var tenant = new M.Tenant { Location = CreateLocation(locality: locality) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -264,14 +357,8 @@ public class TenantTest
     public void Neighborhood_ReturnsNeighborhood()
     {
         // Arrange
-        var neighborhood = new M.Neighborhood { Name = "TestNeighborhood" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                Neighborhood = neighborhood
-            }
-        };
+        var neighborhood = CreateNeighborhood();
+        var tenant = new M.Tenant { Location = CreateLocation(neighborhood: neighborhood) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -286,16 +373,10 @@ public class TenantTest
     public void TimeZone_ReturnsCityTimeZone_WhenCityTimeZoneIsNotNull()
     {
         // Arrange
-        var city = new M.City { TimeZone = "CityTZ" };
-        var country = new M.Country { TimeZone = "CountryTZ" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                City = city,
-                Country = country
-            }
-        };
+        var city = City.Create(Guid.NewGuid(), "New York", "CityTZ");
+        var currency = Currency.Create(Guid.NewGuid(), "US Dollar", "USD", "$", 2, 840);
+        var country = Country.Create(Guid.NewGuid(), "United States", "US", "USA", 840, "+1", "CountryTZ", currency);
+        var tenant = new M.Tenant { Location = CreateLocation(country: country, city: city) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -310,16 +391,10 @@ public class TenantTest
     public void TimeZone_ReturnsCountryTimeZone_WhenCityTimeZoneIsNull()
     {
         // Arrange
-        var city = new M.City { TimeZone = null };
-        var country = new M.Country { TimeZone = "CountryTZ" };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                City = city,
-                Country = country
-            }
-        };
+        var city = City.Create(Guid.NewGuid(), "New York", null);
+        var currency = Currency.Create(Guid.NewGuid(), "US Dollar", "USD", "$", 2, 840);
+        var country = Country.Create(Guid.NewGuid(), "United States", "US", "USA", 840, "+1", "CountryTZ", currency);
+        var tenant = new M.Tenant { Location = CreateLocation(country: country, city: city) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -334,15 +409,9 @@ public class TenantTest
     public void Currency_ReturnsCountryCurrency()
     {
         // Arrange
-        var currency = new M.Currency { Code = "USD" };
-        var country = new M.Country { Currency = currency };
-        var tenant = new M.Tenant
-        {
-            Location = new M.Location
-            {
-                Country = country
-            }
-        };
+        var currency = Currency.Create(Guid.NewGuid(), "Colombian Peso", "COP", "$", 2, 170);
+        var country = Country.Create(Guid.NewGuid(), "Colombia", "CO", "COL", 170, "+57", "America/Bogota", currency);
+        var tenant = new M.Tenant { Location = CreateLocation(country: country) };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -358,10 +427,7 @@ public class TenantTest
     {
         // Arrange
         var metadata = new Dictionary<string, string> { { "key", "value" } };
-        var tenant = new M.Tenant
-        {
-            Metadata = metadata
-        };
+        var tenant = new M.Tenant { Metadata = metadata };
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -376,11 +442,8 @@ public class TenantTest
     public void GetMetadata_Generic_ConvertsToCorrectType()
     {
         // Arrange
-        var metadata = new Dictionary<string, string> {
-            { "testKey", "123" }
-        };
+        var metadata = new Dictionary<string, string> { { "testKey", "123" } };
         var tenant = new M.Tenant { Metadata = metadata };
-
         tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(tenantService, tenant);
 
@@ -417,5 +480,4 @@ public class TenantTest
         // Act & Assert
         Assert.Throws<FormatException>(() => tenantService.GetMetadata<int>(key));
     }
-
 }

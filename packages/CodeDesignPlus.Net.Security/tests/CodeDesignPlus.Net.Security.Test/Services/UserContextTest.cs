@@ -1,4 +1,4 @@
-﻿using CodeDesignPlus.Net.Core.Abstractions;
+using CodeDesignPlus.Net.Core.Abstractions;
 using CodeDesignPlus.Net.Security.Test.Helpers.Server;
 using Microsoft.AspNetCore.Http;
 using Moq;
@@ -16,6 +16,54 @@ public class UserContextTest
         this.serverAuth = new ServerAuth();
     }
 
+    [Theory]
+    [InlineData("CC")]
+    [InlineData("NIT")]
+    public void DocumentType_ReadsTheCatalogCodeFromTheClaim(string codigo)
+    {
+        // El claim lleva el codigo del catalogo, no el identificador ni el nombre para mostrar:
+        // es la unica mitad que significa algo fuera de la base de datos de la plataforma.
+        var httpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([
+                // Los nombres van como literales a proposito: son el contrato del token que emite
+                // Entra (la claimsPolicy del service principal), no una eleccion nuestra. Usando la
+                // constante en las dos puntas el test pasa igual aunque se renombre y se rompa en
+                // produccion, que es justo el fallo que hay que cazar.
+                new("documentNumber", "79800700"),
+                new("documentType", codigo),
+            ]))
+        };
+
+        var userContext = new UserContext(
+            new HttpContextAccessor { HttpContext = httpContext },
+            O.Options.Create(OptionsUtil.SecurityOptions),
+            Mock.Of<IEventContext>());
+
+        Assert.Equal(codigo, userContext.DocumentType);
+        Assert.Equal("79800700", userContext.DocumentNumber);
+    }
+
+    [Fact]
+    public void DocumentType_WithoutTheClaim_IsNull()
+    {
+        // El tipo de documento es opcional: quien se registra por SSO no lo trae hasta que
+        // completa su perfil, y leerlo no puede reventar.
+        var httpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([
+                new("documentNumber", "79800700"),
+            ]))
+        };
+
+        var userContext = new UserContext(
+            new HttpContextAccessor { HttpContext = httpContext },
+            O.Options.Create(OptionsUtil.SecurityOptions),
+            Mock.Of<IEventContext>());
+
+        Assert.Null(userContext.DocumentType);
+    }
+
     [Fact]
     public void State_Guids_Success()
     {
@@ -31,7 +79,7 @@ public class UserContextTest
             User = new ClaimsPrincipal(new ClaimsIdentity([
                 new("userId", idUserExpected.ToString()),
                 new(Abstractions.ClaimTypes.Name, nameExpected),
-                new(Abstractions.ClaimTypes.Emails, emailExpected),
+                new(Abstractions.ClaimTypes.Email, emailExpected),
                 new(Abstractions.ClaimTypes.Audience, applicationExpected),
             ]))
         };
@@ -52,7 +100,7 @@ public class UserContextTest
         Assert.Equal(idUserExpected, idUser);
         Assert.Equal(idUserExpected, userContext.IdUser);
         Assert.Equal(nameExpected, userContext.Name);
-        Assert.Contains(emailExpected, userContext.Emails);
+        Assert.Contains(emailExpected, userContext.Email);
         Assert.Equal(tenantExpected, userContext.Tenant.ToString());
         Assert.True(userContext.IsApplication);
         Assert.False(userContext.IsAuthenticated);
@@ -509,6 +557,100 @@ public class UserContextTest
 
         // Assert
         Assert.Empty(result);
+    }
+
+    [Fact]
+    public void User_WithoutHttpContext_ReturnsAnonymousPrincipal()
+    {
+        // Arrange
+        var userContext = BuildWithoutHttpContext(Mock.Of<IEventContext>());
+
+        // Act
+        var result = userContext.User;
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.NotNull(result.Identity);
+        Assert.False(result.Identity.IsAuthenticated);
+        Assert.False(userContext.IsAuthenticated);
+    }
+
+    [Fact]
+    public void Claims_WithoutHttpContext_ReturnDefaultInsteadOfThrowing()
+    {
+        // Arrange
+        var userContext = BuildWithoutHttpContext(Mock.Of<IEventContext>());
+
+        // Act & Assert
+        Assert.Equal(Guid.Empty, userContext.IdUser);
+        Assert.Null(userContext.Name);
+        Assert.Null(userContext.Email);
+        Assert.Null(userContext.AccessToken);
+        Assert.Empty(userContext.Roles);
+        Assert.False(userContext.IsApplication);
+        Assert.Equal(default, userContext.GetClaim<Guid>("userId"));
+        Assert.Null(userContext.GetHeader<string>("X-Tenant"));
+    }
+
+    [Fact]
+    public void Tenant_WithoutHttpContext_FallsBackToEventContext()
+    {
+        // Arrange
+        var expected = Guid.NewGuid();
+        var eventContext = new Mock<IEventContext>();
+        eventContext.SetupGet(x => x.Tenant).Returns(expected);
+
+        var userContext = BuildWithoutHttpContext(eventContext.Object);
+
+        // Act
+        var result = userContext.Tenant;
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void GetClaim_ValueIsNotParseableToGuid_ReturnsEmpty()
+    {
+        // Arrange
+        var httpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new("userId", "not-a-guid")]))
+        };
+        var httpContextAccessor = new HttpContextAccessor { HttpContext = httpContext };
+        var options = OptionsUtil.SecurityOptions;
+        var userContext = new UserContext(httpContextAccessor, O.Options.Create(options), Mock.Of<IEventContext>());
+
+        // Act
+        var result = userContext.GetClaim<Guid>("userId");
+
+        // Assert
+        Assert.Equal(Guid.Empty, result);
+    }
+
+    [Fact]
+    public void GetHeader_PresentButEmpty_ReturnsDefault()
+    {
+        // Arrange
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Append("X-Tenant", string.Empty);
+
+        var httpContextAccessor = new HttpContextAccessor { HttpContext = httpContext };
+        var options = OptionsUtil.SecurityOptions;
+        var userContext = new UserContext(httpContextAccessor, O.Options.Create(options), Mock.Of<IEventContext>());
+
+        // Act
+        var result = userContext.GetHeader<Guid>("X-Tenant");
+
+        // Assert
+        Assert.Equal(Guid.Empty, result);
+    }
+
+    private static UserContext BuildWithoutHttpContext(IEventContext eventContext)
+    {
+        var httpContextAccessor = new HttpContextAccessor { HttpContext = null };
+
+        return new UserContext(httpContextAccessor, O.Options.Create(OptionsUtil.SecurityOptions), eventContext);
     }
 
 }
