@@ -1,7 +1,7 @@
 using CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Middlewares;
 using CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Swagger;
 using CodeDesignPlus.Net.Microservice.Commons.FluentValidation;
-using CodeDesignPlus.Net.Microservice.Commons.MediatR;
+using CodeDesignPlus.Net.Microservice.Commons.Mediation;
 using CodeDesignPlus.Net.Microservice.Rest.Sample;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -13,7 +13,8 @@ builder.Services.AddControllers();
 builder.Services.AddCoreSwagger<Program>(builder.Configuration);
 
 builder.Services.AddFluentValidation<Startup>();
-builder.Services.AddMediatR<Startup>();
+builder.Services.AddMediator(options => options.ServiceLifetime = ServiceLifetime.Scoped);
+builder.Services.AddMediatorPipelines();
 
 var app = builder.Build();
 

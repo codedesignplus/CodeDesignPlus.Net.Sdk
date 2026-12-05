@@ -1,7 +1,8 @@
 namespace CodeDesignPlus.Net.xUnit.Microservice.Attributes;
 
 /// <summary>
-/// A custom attribute for providing data to test methods that validate commands.
+/// A custom attribute for providing data to test methods that validate commands: the types that implement
+/// <see cref="ICommand"/> or <see cref="ICommand{TResponse}"/> (Mediator).
 /// </summary>
 /// <typeparam name="TAssemblyScan">The type of the assembly to scan for commands.</typeparam>
 [AttributeUsage(AttributeTargets.Method)]
@@ -17,7 +18,7 @@ public class CommandAttribute<TAssemblyScan> : DataAttribute
         var commands = typeof(TAssemblyScan).Assembly
             .GetTypes()
             .Where(x => !x.FullName.StartsWith("Castle") || !x.FullName.Contains("DynamicProxyGenAssembly"))
-            .Where(x => typeof(IRequest).IsAssignableFrom(x) && !x.IsInterface && !x.IsAbstract)
+            .Where(x => typeof(IBaseCommand).IsAssignableFrom(x) && !x.IsInterface && !x.IsAbstract)
             .ToList();
 
         foreach (var command in commands)

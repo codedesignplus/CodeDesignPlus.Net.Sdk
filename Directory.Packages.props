@@ -38,7 +38,8 @@
     <PackageVersion Include="Hangfire.Dashboard.BasicAuthorization" Version="1.0.2" />
     <PackageVersion Include="Hangfire.Mongo" Version="1.17.2" />
     <PackageVersion Include="Hangfire.Redis.StackExchange" Version="1.13.0" />
-    <PackageVersion Include="MediatR" Version="13.0.0" />
+    <PackageVersion Include="Mediator.Abstractions" Version="3.0.2" />
+    <PackageVersion Include="Mediator.SourceGenerator" Version="3.0.2" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
     <PackageVersion Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.14" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.15" />

@@ -1,25 +1,25 @@
 using System;
-using CodeDesignPlus.Net.Microservice.Commons.MediatR;
+using CodeDesignPlus.Net.Microservice.Commons.Mediation;
 using CodeDesignPlus.Net.Microservice.Commons.Test.Helpers.Application.Queries;
 using FluentValidation;
 using FluentValidation.Results;
-using MediatR;
+using Mediator;
 using Moq;
 
-namespace CodeDesignPlus.Net.Microservice.Commons.Test.MediatR;
+namespace CodeDesignPlus.Net.Microservice.Commons.Test.Mediation;
 
 
 public class ValidationPipelineTest
 {
     private readonly Mock<IValidator<OrderRequest>> _validatorMock;
     private readonly ValidationPipeline<OrderRequest, OrderResponse> _pipeline;
-    private readonly Mock<RequestHandlerDelegate<OrderResponse>> _nextMock;
+    private readonly Mock<MessageHandlerDelegate<OrderRequest, OrderResponse>> _nextMock;
 
     public ValidationPipelineTest()
     {
         _validatorMock = new Mock<IValidator<OrderRequest>>();
         _pipeline = new ValidationPipeline<OrderRequest, OrderResponse>([_validatorMock.Object]);
-        _nextMock = new Mock<RequestHandlerDelegate<OrderResponse>>();
+        _nextMock = new Mock<MessageHandlerDelegate<OrderRequest, OrderResponse>>();
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public class ValidationPipelineTest
         _ = await _pipeline.Handle(request, _nextMock.Object, CancellationToken.None);
 
         // Assert
-        _nextMock.Verify(n => n(CancellationToken.None), Times.Once);
+        _nextMock.Verify(n => n(request, CancellationToken.None), Times.Once);
     }
 
     [Fact]
@@ -50,8 +50,8 @@ public class ValidationPipelineTest
                       .Returns(new ValidationResult(failures));
 
         // Act & Assert
-        await Assert.ThrowsAsync<ValidationException>(() => _pipeline.Handle(request, _nextMock.Object, CancellationToken.None));
-        _nextMock.Verify(n => n(CancellationToken.None), Times.Never);
+        await Assert.ThrowsAsync<ValidationException>(async () => await _pipeline.Handle(request, _nextMock.Object, CancellationToken.None));
+        _nextMock.Verify(n => n(It.IsAny<OrderRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }
 

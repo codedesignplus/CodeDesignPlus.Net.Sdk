@@ -2,9 +2,9 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Reflection;
 using CodeDesignPlus.Net.Core.Abstractions;
-using MediatR;
+using Mediator;
 
-namespace CodeDesignPlus.Net.Microservice.Commons.MediatR;
+namespace CodeDesignPlus.Net.Microservice.Commons.Mediation;
 
 /// <summary>
 /// Validates every value object a request carries before its handler runs.
@@ -15,22 +15,22 @@ namespace CodeDesignPlus.Net.Microservice.Commons.MediatR;
 /// so the invariants that used to reject an invalid value there are checked here, with the same errors, before the
 /// command reaches the aggregate.
 /// </remarks>
-/// <typeparam name="TRequest">Type of the request.</typeparam>
+/// <typeparam name="TMessage">Type of the message (command, query or request).</typeparam>
 /// <typeparam name="TResponse">Type of the response.</typeparam>
-public class ValueObjectValidationPipeline<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse> where TRequest : IBaseRequest
+public class ValueObjectValidationPipeline<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse> where TMessage : notnull, IMessage
 {
     /// <summary>
     /// Calls <see cref="IValidatableValueObject.EnsureValid"/> on each value object of the request and continues the pipeline.
     /// </summary>
-    /// <param name="request">Client request.</param>
+    /// <param name="message">Client message.</param>
     /// <param name="next">Delegate for the next action in the pipeline.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Server response.</returns>
-    public async Task<TResponse> Handle(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken)
+    public async ValueTask<TResponse> Handle(TMessage message, MessageHandlerDelegate<TMessage, TResponse> next, CancellationToken cancellationToken)
     {
-        ValueObjectWalker.EnsureValid(request);
+        ValueObjectWalker.EnsureValid(message);
 
-        return await next(cancellationToken);
+        return await next(message, cancellationToken);
     }
 }
 

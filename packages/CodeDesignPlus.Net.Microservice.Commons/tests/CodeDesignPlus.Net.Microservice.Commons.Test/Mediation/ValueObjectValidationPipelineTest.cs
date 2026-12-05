@@ -1,9 +1,8 @@
 using CodeDesignPlus.Net.Core.Abstractions;
-using CodeDesignPlus.Net.Microservice.Commons.MediatR;
-using MediatR;
-using Moq;
+using CodeDesignPlus.Net.Microservice.Commons.Mediation;
+using Mediator;
 
-namespace CodeDesignPlus.Net.Microservice.Commons.Test.MediatR;
+namespace CodeDesignPlus.Net.Microservice.Commons.Test.Mediation;
 
 /// <summary>
 /// The constructor of a value object no longer validates (Kappali pendings/737), so the pipeline is what rejects a request
@@ -11,11 +10,16 @@ namespace CodeDesignPlus.Net.Microservice.Commons.Test.MediatR;
 /// </summary>
 public class ValueObjectValidationPipelineTest
 {
-    private readonly Mock<RequestHandlerDelegate<Unit>> nextMock = new();
+    private int nextCalls;
 
-    private static Task<Unit> Handle<TRequest>(TRequest request, RequestHandlerDelegate<Unit> next) where TRequest : IBaseRequest
+    private ValueTask<Unit> Handle<TMessage>(TMessage message) where TMessage : notnull, IMessage
     {
-        return new ValueObjectValidationPipeline<TRequest, Unit>().Handle(request, next, CancellationToken.None);
+        return new ValueObjectValidationPipeline<TMessage, Unit>().Handle(message, (_, _) =>
+        {
+            this.nextCalls++;
+
+            return Unit.ValueTask;
+        }, CancellationToken.None);
     }
 
     [Fact]
@@ -25,10 +29,10 @@ public class ValueObjectValidationPipelineTest
         var request = new CreateThingCommand(Guid.NewGuid(), new Code("COP"), [new Line(new Code("USD"))], new Dictionary<string, Code> { ["x"] = new("EUR") });
 
         // Act
-        await Handle(request, nextMock.Object);
+        await Handle(request);
 
         // Assert
-        nextMock.Verify(n => n(CancellationToken.None), Times.Once);
+        Assert.Equal(1, this.nextCalls);
     }
 
     [Fact]
@@ -38,7 +42,7 @@ public class ValueObjectValidationPipelineTest
         var request = new CreateThingCommand(Guid.NewGuid(), new Code("COPX"), [], []);
 
         // Act & Assert
-        await Assert.ThrowsAsync<InvalidCodeException>(() => Handle(request, nextMock.Object));
+        await Assert.ThrowsAsync<InvalidCodeException>(async () => await Handle(request));
     }
 
     [Fact]
@@ -48,10 +52,10 @@ public class ValueObjectValidationPipelineTest
         var request = new CreateThingCommand(Guid.NewGuid(), new Code("COPX"), [], []);
 
         // Act
-        await Record.ExceptionAsync(() => Handle(request, nextMock.Object));
+        await Record.ExceptionAsync(async () => await Handle(request));
 
         // Assert
-        nextMock.Verify(n => n(It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(0, this.nextCalls);
     }
 
     [Fact]
@@ -61,7 +65,7 @@ public class ValueObjectValidationPipelineTest
         var request = new CreateThingCommand(Guid.NewGuid(), new Code("COP"), [new Line(new Code("US"))], []);
 
         // Act & Assert
-        await Assert.ThrowsAsync<InvalidCodeException>(() => Handle(request, nextMock.Object));
+        await Assert.ThrowsAsync<InvalidCodeException>(async () => await Handle(request));
     }
 
     [Fact]
@@ -71,7 +75,7 @@ public class ValueObjectValidationPipelineTest
         var request = new CreateThingCommand(Guid.NewGuid(), new Code("COP"), [], new Dictionary<string, Code> { ["x"] = new("EURO") });
 
         // Act & Assert
-        await Assert.ThrowsAsync<InvalidCodeException>(() => Handle(request, nextMock.Object));
+        await Assert.ThrowsAsync<InvalidCodeException>(async () => await Handle(request));
     }
 
     [Fact]
@@ -81,10 +85,10 @@ public class ValueObjectValidationPipelineTest
         var request = new CreateThingCommand(Guid.NewGuid(), null, [], []);
 
         // Act
-        await Handle(request, nextMock.Object);
+        await Handle(request);
 
         // Assert
-        nextMock.Verify(n => n(CancellationToken.None), Times.Once);
+        Assert.Equal(1, this.nextCalls);
     }
 
     [Fact]
@@ -95,20 +99,20 @@ public class ValueObjectValidationPipelineTest
         node.Next = node;
 
         // Act
-        await Handle(new NodeCommand(node), nextMock.Object);
+        await Handle(new NodeCommand(node));
 
         // Assert
-        nextMock.Verify(n => n(CancellationToken.None), Times.Once);
+        Assert.Equal(1, this.nextCalls);
     }
 
     [Fact]
-    public void AddMediatR_RegistersTheValueObjectPipeline()
+    public void AddMediatorPipelines_RegistersTheValueObjectPipeline()
     {
         // Arrange
         var services = new ServiceCollection();
 
         // Act
-        services.AddMediatR<Startup>();
+        services.AddMediatorPipelines();
 
         // Assert
         Assert.Contains(services, s => s.ImplementationType == typeof(ValueObjectValidationPipeline<,>));
@@ -131,7 +135,7 @@ public class ValueObjectValidationPipelineTest
 
     public sealed record Line(Code Currency);
 
-    public sealed record CreateThingCommand(Guid Id, Code? Currency, List<Line> Lines, Dictionary<string, Code> ByName) : IRequest;
+    public sealed record CreateThingCommand(Guid Id, Code? Currency, List<Line> Lines, Dictionary<string, Code> ByName) : ICommand;
 
     public sealed class Node
     {
@@ -140,5 +144,5 @@ public class ValueObjectValidationPipelineTest
         public Node? Next { get; set; }
     }
 
-    public sealed record NodeCommand(Node Root) : IRequest;
+    public sealed record NodeCommand(Node Root) : ICommand;
 }

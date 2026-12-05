@@ -1,17 +1,17 @@
-using MediatR;
+using Mediator;
 
 namespace CodeDesignPlus.Net.xUnit.Microservice.Test.Helpers;
 
-public record GetOrderByIdQuery(Guid Id) : IRequest<OrderResponse>;
+public record GetOrderByIdQuery(Guid Id) : IQuery<OrderResponse>;
 
 public class OrderResponse
 {
 }
 
-public class GetOrderByIdQueryHandler : IRequestHandler<GetOrderByIdQuery, OrderResponse>
+public class GetOrderByIdQueryHandler : IQueryHandler<GetOrderByIdQuery, OrderResponse>
 {
-    public Task<OrderResponse> Handle(GetOrderByIdQuery request, CancellationToken cancellationToken)
+    public ValueTask<OrderResponse> Handle(GetOrderByIdQuery query, CancellationToken cancellationToken)
     {
-        return Task.FromResult(new OrderResponse());
+        return ValueTask.FromResult(new OrderResponse());
     }
 }
