@@ -33,13 +33,8 @@ public static class ServiceCollectionExtensions
         services
             .AddCore(configuration)
             .AddEventsHandlers(options.RegisterAutomaticHandlers)
+            .AddOutbox(options)
             .TryAddSingleton<IPubSub, PubSubService>();
-
-        if (options.UseQueue)
-        {
-            services.TryAddSingleton<IEventQueue, EventQueueService>();
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EventQueueBackgroundService>());
-        }
 
         if (options.EnableDiagnostic)
             services.TryAddSingleton<IActivityService, ActivitySourceService>();
@@ -73,16 +68,31 @@ public static class ServiceCollectionExtensions
         services
            .AddCore(configuration)
            .AddEventsHandlers(pubSubOptions.RegisterAutomaticHandlers)
+           .AddOutbox(pubSubOptions)
            .TryAddSingleton<IPubSub, PubSubService>();
-
-        if (pubSubOptions.UseQueue)
-        {
-            services.TryAddSingleton<IEventQueue, EventQueueService>();
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EventQueueBackgroundService>());
-        }
 
         if (pubSubOptions.EnableDiagnostic)
             services.TryAddSingleton<IActivityService, ActivitySourceService>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registra el aviso de la bandeja de salida y, si está activa, su despachador (pendings/245).
+    /// </summary>
+    /// <param name="services">The IServiceCollection to add the services to.</param>
+    /// <param name="options">The PubSub options.</param>
+    /// <returns>The IServiceCollection with the outbox services added.</returns>
+    /// <exception cref="ValidationException">Thrown when the outbox options are out of range.</exception>
+    private static IServiceCollection AddOutbox(this IServiceCollection services, PubSubOptions options)
+    {
+        // ValidateDataAnnotations no entra en los objetos anidados: se validan aquí, al arrancar.
+        Validator.ValidateObject(options.Outbox, new ValidationContext(options.Outbox), validateAllProperties: true);
+
+        services.TryAddSingleton<IOutboxSignal, OutboxSignal>();
+
+        if (options.Outbox.Enable)
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, OutboxDispatcherBackgroundService>());
 
         return services;
     }
@@ -95,10 +105,14 @@ public static class ServiceCollectionExtensions
     /// <returns>The IServiceCollection with event handlers added.</returns>
     private static IServiceCollection AddEventsHandlers(this IServiceCollection services, bool registerAutomaticHandlers)
     {
+        services.TryAddSingleton<ISubscriptionTracker, SubscriptionTracker>();
+
         if (!registerAutomaticHandlers)
             return services;
 
         var eventsHandlers = PubSubExtensions.GetEventHandlers();
+        var handlerCount = 0;
+        var snapshots = new List<(Type Snapshot, Type Handler)>();
 
         foreach (var eventHandler in eventsHandlers)
         {
@@ -112,9 +126,92 @@ public static class ServiceCollectionExtensions
             var eventHandlerBackgroundType = typeof(RegisterEventHandlerBackgroundService<,>).MakeGenericType(eventHandler, eventType);
             services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IHostedService), eventHandlerBackgroundType));
 
-            services.TryAddScoped(eventHandler);
+            handlerCount++;
+
+            if (typeof(SnapshotDomainEvent).IsAssignableFrom(eventType))
+            {
+                services.AddSnapshotHandler(eventHandler);
+                snapshots.Add((eventType, eventHandler));
+            }
+            else
+            {
+                services.TryAddScoped(eventHandler);
+            }
         }
 
+        handlerCount += services.AddSnapshots(snapshots);
+
+        services.Configure<SubscriptionTrackerInitializer>(x => x.ExpectedCount = handlerCount);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SubscriptionTrackerInitializerService>());
+
         return services;
+    }
+
+    /// <summary>
+    /// Registra la sincronización por fotos: el lado del dueño si la aplicación tiene alguna <see cref="ISnapshotSource"/>,
+    /// y el de la copia si consume algún evento de foto.
+    /// </summary>
+    /// <param name="services">La colección de servicios.</param>
+    /// <param name="snapshots">Los eventos de foto que consume la aplicación, con su consumidor.</param>
+    /// <returns>Cuántos consumidores propios del paquete se registraron, para el contador de suscripciones.</returns>
+    private static int AddSnapshots(this IServiceCollection services, List<(Type Snapshot, Type Handler)> snapshots)
+    {
+        var count = 0;
+        var sources = PubSubExtensions.GetSnapshotSources();
+
+        foreach (var source in sources)
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(ISnapshotSource), source));
+
+        if (sources.Count > 0)
+        {
+            services.AddOwnHandler<SnapshotRequestedHandler, SnapshotRequestedDomainEvent>();
+            count++;
+        }
+
+        if (snapshots.Count > 0)
+        {
+            services.AddOwnHandler<SnapshotCompletedHandler, SnapshotCompletedDomainEvent>();
+            count++;
+
+            services.TryAddSingleton<ISnapshotProgressTracker, SnapshotProgressTracker>();
+
+            services.TryAddSingleton<ISnapshotRequester, SnapshotRequester>();
+            services.Configure<SnapshotSyncOptions>(x => x.Snapshots.AddRange(snapshots));
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SnapshotSyncBackgroundService>());
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Registra un consumidor de fotos y le entrega, al resolverlo, el contador de fotos aplicadas (pendings/485) y quien
+    /// dice si la copropiedad de una foto ya no existe (pendings/467).
+    /// </summary>
+    /// <remarks>
+    /// El contador no va en el constructor de <see cref="SnapshotHandler{TSnapshot}"/>: los consumidores de los micros
+    /// ya están declarados con el suyo, y así cuentan sin cambiar una línea al subir de versión.
+    /// </remarks>
+    /// <param name="services">La colección de servicios.</param>
+    /// <param name="handlerType">El consumidor de fotos.</param>
+    private static void AddSnapshotHandler(this IServiceCollection services, Type handlerType)
+    {
+        services.TryAddScoped(handlerType, provider =>
+        {
+            var handler = ActivatorUtilities.CreateInstance(provider, handlerType);
+
+            if (handler is ISnapshotProgressReporter reporter)
+            {
+                reporter.ProgressTracker = provider.GetService<ISnapshotProgressTracker>();
+                reporter.TenantFilter = provider.GetService<ISnapshotTenantFilter>();
+            }
+
+            return handler;
+        });
+    }
+
+    private static void AddOwnHandler<THandler, TEvent>(this IServiceCollection services) where THandler : class, IEventHandler<TEvent> where TEvent : IDomainEvent
+    {
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RegisterEventHandlerBackgroundService<THandler, TEvent>>());
+        services.TryAddScoped<THandler>();
     }
 }

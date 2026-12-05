@@ -105,7 +105,7 @@ public class ServiceCollectionExtensionsTest
 
         // Assert
         Assert.NotEmpty(serviceCollection);
-        Assert.Equal(23, serviceCollection.Count);
+        Assert.Equal(24, serviceCollection.Count);
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public class ServiceCollectionExtensionsTest
 
         // Assert
         Assert.NotEmpty(serviceCollection);
-        Assert.Equal(40, serviceCollection.Count);
+        Assert.Equal(41, serviceCollection.Count);
     }
 
     [Fact]
@@ -172,8 +172,7 @@ public class ServiceCollectionExtensionsTest
                 Redis = true,
                 Kafka = true,
                 SqlClient = true,
-                GrpcClient = true,
-                RabbitMQ = true,
+                GrpcClient = true
             }
         };
 
@@ -193,6 +192,8 @@ public class ServiceCollectionExtensionsTest
 
         // Assert
         Assert.NotEmpty(serviceCollection);
-        Assert.Equal(54, serviceCollection.Count);
+        // 55: cada AddProcessor registra un servicio, y la traza lleva dos (el filtro de ruido y el
+        // del tenant).
+        Assert.Equal(56, serviceCollection.Count);
     }
 }

@@ -14,15 +14,13 @@ public static class ConfigurationUtil
         Contact = new()
         {
             Name = "CodeDesignPlus",
-            Email = "CodeDesignPlus@outlook.com"
+            Email = "wliscano@codedesignplus.com"
         }
     };
 
     public static readonly PubSubOptions PubSubOptions = new()
     {
-        UseQueue = true,
         EnableDiagnostic = true,
-        SecondsWaitQueue = 2,
         RegisterAutomaticHandlers = true
     };
 

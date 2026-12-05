@@ -25,7 +25,7 @@ public class RedisService : Abstractions.IRedis
     /// <summary>
     /// Gets a value indicating whether the Redis connection is connected.
     /// </summary>
-    public bool IsConnected => this.Connection.IsConnected;
+    public bool IsConnected => this.Connection is not null && this.Connection.IsConnected;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RedisService"/> class.
@@ -49,35 +49,43 @@ public class RedisService : Abstractions.IRedis
 
         this.Connection = ConnectionMultiplexer.Connect(configuration);
 
-        if (this.Connection.IsConnected)
-        {
-            this.RegisterEvents();
-            this.Subscriber = this.Connection.GetSubscriber();
-            this.Database = this.Connection.GetDatabase();
-        }
+        // Los handles son baratos y sin estado: se obtienen siempre, incluso si en este instante no
+        // hay conexion. Condicionarlos por IsConnected los dejaba en null de forma permanente,
+        // porque el factory cachea la instancia y ConnectionRestored no los reasigna.
+        this.RegisterEvents();
+        this.Subscriber = this.Connection.GetSubscriber();
+        this.Database = this.Connection.GetDatabase();
     }
 
     /// <summary>
-    /// Configures SSL if required for the Redis connection.
+    /// Configures mutual TLS if the instance supplies a client certificate.
     /// </summary>
     /// <param name="instance">The Redis instance configuration.</param>
     /// <param name="configuration">The Redis configuration options.</param>
+    /// <remarks>
+    /// The handlers are only attached when a certificate has been supplied. Without them,
+    /// StackExchange.Redis performs the standard TLS handshake and validates the server against the
+    /// system certificate authorities, which is what managed services such as Azure Managed Redis
+    /// expect. Attaching them unconditionally would try to load a PFX from an empty path and throw.
+    /// </remarks>
     private static void ConfigureSslIfRequired(Instance instance, ConfigurationOptions configuration)
     {
-        if (configuration.Ssl)
+        if (!configuration.Ssl || string.IsNullOrEmpty(instance.Certificate))
         {
-            configuration.CertificateSelection += (_, _, _, _, _) => CertificateSelection(
-                instance.PasswordCertificate,
-                instance.Certificate
-            );
-
-            configuration.CertificateValidation += (_, _, chain, sslPolicyErrors) => CertificateValidation(
-                chain,
-                sslPolicyErrors,
-                instance.PasswordCertificate,
-                instance.Certificate
-            );
+            return;
         }
+
+        configuration.CertificateSelection += (_, _, _, _, _) => CertificateSelection(
+            instance.PasswordCertificate,
+            instance.Certificate
+        );
+
+        configuration.CertificateValidation += (_, _, chain, sslPolicyErrors) => CertificateValidation(
+            chain,
+            sslPolicyErrors,
+            instance.PasswordCertificate,
+            instance.Certificate
+        );
     }
 
     /// <summary>

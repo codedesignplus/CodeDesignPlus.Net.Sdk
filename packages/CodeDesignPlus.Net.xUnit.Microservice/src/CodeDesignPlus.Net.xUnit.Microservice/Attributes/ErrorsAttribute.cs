@@ -1,3 +1,4 @@
+using CodeDesignPlus.Net.Exceptions;
 namespace CodeDesignPlus.Net.xUnit.Microservice.Attributes;
 
 /// <summary>
@@ -22,8 +23,11 @@ public class ErrorsAttribute<TAssemblyScan> : DataAttribute
 
         foreach (var errorClass in errorClasses)
         {
+            // Solo `Error`. Una constante que sobreviva no se cuela aqui: la denuncia `UseCodeErrorsValidation`
+            // al arrancar. El `ToString()` de `Error` devuelve la forma `"201 : mensaje"`, asi que la prueba
+            // de formato que cada microservicio ya tiene sigue valiendo sin tocarla.
             var errors = errorClass.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
-                .Where(x => x.FieldType == typeof(string))
+                .Where(x => x.FieldType == typeof(Error))
                 .ToList();
 
             foreach (var error in errors)

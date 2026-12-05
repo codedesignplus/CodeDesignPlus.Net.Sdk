@@ -5,8 +5,10 @@
   "sourceRoot": "packages/CodeDesignPlus.Net.Microservice.Commons",
   "implicitDependencies": [
     "CodeDesignPlus.Net.Core",
+    "CodeDesignPlus.Net.Criteria",
     "CodeDesignPlus.Net.Exceptions",
-    "CodeDesignPlus.Net.Serializers"
+    "CodeDesignPlus.Net.Serializers",
+    "CodeDesignPlus.Net.ValueObjects"
   ],
   "targets": {
     "restore": {
@@ -65,7 +67,7 @@
       "executor": "nx:run-commands",
       "outputs": [],
       "options": {
-        "command": "dotnet nuget push dist/CodeDesignPlus.Net.Microservice.Commons/*.nupkg --source {args.source} --api-key {args.token}"
+        "command": "dotnet nuget push dist/CodeDesignPlus.Net.Microservice.Commons/*.nupkg --source {args.source} --api-key {args.token} --skip-duplicate"
       }
     }
   }

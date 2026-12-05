@@ -19,9 +19,14 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
 
     /// <summary>
     /// Gets the MongoDB collection for the specified entity type.
+    /// This method bypasses automatic tenant and soft-delete filters, providing direct access to all documents.
     /// </summary>
     /// <typeparam name="TEntity">The type of the entity.</typeparam>
     /// <returns>The MongoDB collection.</returns>
+    /// <remarks>
+    /// With <see cref="MongoEngine.AzureDocumentDb"/> the collection sorts by <c>_id</c> every find that brings no order
+    /// of its own, because DocumentDB can repeat documents across batches of an unsorted find (Kappali pendings/621).
+    /// </remarks>
     public IMongoCollection<TEntity> GetCollection<TEntity>()
         where TEntity : class, IEntityBase
     {
@@ -29,7 +34,14 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
 
         var database = client.GetDatabase(this.mongoOptions.Database);
 
-        return database.GetCollection<TEntity>(typeof(TEntity).Name);
+        var collection = database.GetCollection<TEntity>(typeof(TEntity).Name);
+
+        if (this.mongoOptions.Engine == MongoEngine.AzureDocumentDb)
+        {
+            return new StableOrderCollection<TEntity>(collection);
+        }
+
+        return collection;
     }
 
     /// <summary>
@@ -83,6 +95,11 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
     {
         var collection = this.GetCollection<TEntity>();
 
+        if (entity is IVersionedAggregate versioned)
+        {
+            return InsertVersionedAsync(collection, entity, versioned, translateDuplicateKey: false, cancellationToken);
+        }
+
         return collection.InsertOneAsync(entity, cancellationToken: cancellationToken);
     }
 
@@ -99,7 +116,70 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
     {
         var collection = this.GetCollection<TEntity>();
 
+        if (typeof(IVersionedAggregate).IsAssignableFrom(typeof(TEntity)))
+        {
+            return CreateRangeVersionedAsync(collection, entities, cancellationToken);
+        }
+
         return collection.InsertManyAsync(entities, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Inserts versioned aggregates one version up and leaves the in-memory versions as they were if the insert fails.
+    /// </summary>
+    private static async Task CreateRangeVersionedAsync<TEntity>(IMongoCollection<TEntity> collection, List<TEntity> entities, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        var read = entities.Select(entity => ((IVersionedAggregate)entity).Version).ToList();
+
+        for (var i = 0; i < entities.Count; i++)
+        {
+            VersionAccessor.Set((IVersionedAggregate)entities[i], read[i] + 1);
+        }
+
+        try
+        {
+            await collection.InsertManyAsync(entities, cancellationToken: cancellationToken);
+        }
+        catch
+        {
+            for (var i = 0; i < entities.Count; i++)
+            {
+                VersionAccessor.Set((IVersionedAggregate)entities[i], read[i]);
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Creates a new entity or replaces it if one with the same Id already exists (upsert).
+    /// Useful for event-driven projections where the order of Create/Update events is not guaranteed.
+    /// </summary>
+    /// <typeparam name="TEntity">The type of the entity.</typeparam>
+    /// <param name="entity">The entity to create or replace.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that represents the asynchronous upsert operation.</returns>
+    /// <remarks>
+    /// For an <see cref="IVersionedAggregate"/> a new aggregate (version 0) is inserted and a duplicate key becomes a
+    /// <see cref="ConcurrencyConflictException"/>: replacing would erase what another writer created first. Any other
+    /// versioned aggregate is saved as <see cref="UpdateAsync{TEntity}(TEntity, CancellationToken)"/> does.
+    /// </remarks>
+    /// <exception cref="ConcurrencyConflictException">Thrown for a versioned aggregate whose write found another writer first.</exception>
+    public Task UpsertAsync<TEntity>(TEntity entity, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        var collection = this.GetCollection<TEntity>();
+
+        if (entity is IVersionedAggregate versioned)
+        {
+            return SaveVersionedAsync(collection, entity, versioned, insertWhenNew: true, cancellationToken);
+        }
+
+        var filter = Builders<TEntity>.Filter.Eq(e => e.Id, entity.Id);
+        var options = new ReplaceOptions { IsUpsert = true };
+
+        return collection.ReplaceOneAsync(filter, entity, options, cancellationToken);
     }
 
     /// <summary>
@@ -224,19 +304,62 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
     }
 
     /// <summary>
-    /// Updates an entity asynchronously.
+    /// Deletes every document of the entity that belongs to the tenant, in a single operation.
+    /// </summary>
+    /// <typeparam name="TEntity">The type of the entity.</typeparam>
+    /// <param name="tenant">The tenant whose documents are deleted. It cannot be empty.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The number of deleted documents.</returns>
+    /// <exception cref="Exceptions.MongoException">Thrown when <paramref name="tenant"/> is empty.</exception>
+    public async Task<long> DeleteByTenantAsync<TEntity>(Guid tenant, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        // An empty tenant would match nothing useful and, on a typo, everything scoped to Guid.Empty: refuse it.
+        if (tenant == Guid.Empty)
+        {
+            throw new Exceptions.MongoException("The tenant cannot be empty.");
+        }
+
+        var collection = this.GetCollection<TEntity>();
+
+        // By field name, not by AggregateRoot.Tenant: some entities declare their own tenant property.
+        var filter = Builders<TEntity>.Filter.Eq("Tenant", tenant);
+
+        var result = await collection.DeleteManyAsync(filter, cancellationToken);
+
+        return result.DeletedCount;
+    }
+
+    /// <summary>
+    /// Updates an entity asynchronously. Soft-deleted entities (IsDeleted == true) are not updated.
     /// </summary>
     /// <typeparam name="TEntity">The type of the entity.</typeparam>
     /// <param name="entity">The entity to update.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that represents the asynchronous update operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown when the entity is null.</exception>
+    /// <remarks>
+    /// For an <see cref="IVersionedAggregate"/> the replace also filters by the version that was read and stores it
+    /// raised by one. If nothing matched, someone else wrote first (or the document is gone) and the write is refused
+    /// instead of silently erasing the other change.
+    /// </remarks>
+    /// <exception cref="ConcurrencyConflictException">Thrown for a versioned aggregate that changed, or no longer exists, since it was read.</exception>
     public Task UpdateAsync<TEntity>(TEntity entity, CancellationToken cancellationToken)
         where TEntity : class, IEntityBase
     {
         var collection = this.GetCollection<TEntity>();
 
+        if (entity is IVersionedAggregate versioned)
+        {
+            return SaveVersionedAsync(collection, entity, versioned, insertWhenNew: false, cancellationToken);
+        }
+
         FilterDefinition<TEntity> filter = Builders<TEntity>.Filter.Eq(e => e.Id, entity.Id);
+
+        if (typeof(IEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            filter = Builders<TEntity>.Filter.And(filter, Builders<TEntity>.Filter.Eq("IsDeleted", false));
+        }
 
         return collection.ReplaceOneAsync(filter, entity, cancellationToken: cancellationToken);
     }
@@ -259,14 +382,193 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
     }
 
     /// <summary>
+    /// Reads a versioned aggregate, applies a change and saves it; on a concurrency conflict it reads again and
+    /// reapplies the change, up to <see cref="MongoOptions.ConcurrencyMaxAttempts"/> times.
+    /// </summary>
+    /// <typeparam name="TEntity">The type of the versioned aggregate.</typeparam>
+    /// <param name="load">Reads the current aggregate; it may return a new one (version 0) to create, or null to skip.</param>
+    /// <param name="mutate">Applies the change and returns false when it was already applied, so nothing is written.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>True when the aggregate was written; false when <paramref name="load"/> found nothing or <paramref name="mutate"/> declined.</returns>
+    /// <exception cref="ConcurrencyConflictException">Thrown when every attempt conflicted.</exception>
+    public Task<bool> UpdateWithRetryAsync<TEntity>(Func<Task<TEntity>> load, Func<TEntity, bool> mutate, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase, IVersionedAggregate
+    {
+        return this.UpdateWithRetryAsync(load, mutate, this.mongoOptions.ConcurrencyMaxAttempts, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads a versioned aggregate, applies a change and saves it; on a concurrency conflict it reads again and
+    /// reapplies the change, up to <paramref name="maxAttempts"/> times.
+    /// </summary>
+    /// <typeparam name="TEntity">The type of the versioned aggregate.</typeparam>
+    /// <param name="load">Reads the current aggregate; it may return a new one (version 0) to create, or null to skip.</param>
+    /// <param name="mutate">Applies the change and returns false when it was already applied, so nothing is written.</param>
+    /// <param name="maxAttempts">How many times to read, reapply and save before giving up.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>True when the aggregate was written; false when <paramref name="load"/> found nothing or <paramref name="mutate"/> declined.</returns>
+    /// <exception cref="ConcurrencyConflictException">Thrown when every attempt conflicted.</exception>
+    /// <remarks>
+    /// <paramref name="mutate"/> runs once per attempt, always on a freshly read aggregate, so it must be a pure change of
+    /// that aggregate: anything it computes is only valid from the attempt that was saved. The wait between attempts is
+    /// random so that writers that collided do not collide again in step.
+    /// </remarks>
+    public async Task<bool> UpdateWithRetryAsync<TEntity>(Func<Task<TEntity>> load, Func<TEntity, bool> mutate, int maxAttempts, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase, IVersionedAggregate
+    {
+        ArgumentNullException.ThrowIfNull(load);
+        ArgumentNullException.ThrowIfNull(mutate);
+
+        if (maxAttempts < 1)
+        {
+            throw new Exceptions.MongoException("The number of attempts must be at least 1.");
+        }
+
+        var collection = this.GetCollection<TEntity>();
+
+        for (var attempt = 1; ; attempt++)
+        {
+            var entity = await load();
+
+            if (entity is null || !mutate(entity))
+            {
+                return false;
+            }
+
+            try
+            {
+                await SaveVersionedAsync(collection, entity, entity, insertWhenNew: true, cancellationToken);
+
+                return true;
+            }
+            catch (ConcurrencyConflictException exception) when (attempt < maxAttempts)
+            {
+                logger.LogInformation("Concurrency conflict on {Entity} {Id} at version {Version}; retrying ({Attempt}/{MaxAttempts}).", exception.EntityType, exception.EntityId, exception.ExpectedVersion, attempt, maxAttempts);
+
+                var bound = this.mongoOptions.ConcurrencyRetryDelayMilliseconds * attempt;
+
+                if (bound > 0)
+                {
+                    await Task.Delay(Random.Shared.Next(bound + 1), cancellationToken);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Saves a versioned aggregate checking the version it was read with, and raises that version by one.
+    /// </summary>
+    private static async Task SaveVersionedAsync<TEntity>(IMongoCollection<TEntity> collection, TEntity entity, IVersionedAggregate versioned, bool insertWhenNew, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        var read = versioned.Version;
+
+        if (read == 0 && insertWhenNew)
+        {
+            try
+            {
+                await InsertVersionedAsync(collection, entity, versioned, translateDuplicateKey: true, cancellationToken);
+
+                return;
+            }
+            catch (ConcurrencyConflictException)
+            {
+                // The id already exists. If it is a document saved before the aggregate was versioned, it has no Version and
+                // reads as 0 like a new one: the replace below takes it. If another writer created it, it is at version 1
+                // or more and the replace refuses it as a conflict.
+            }
+        }
+
+        var filter = Builders<TEntity>.Filter.And(Builders<TEntity>.Filter.Eq(e => e.Id, entity.Id), VersionFilter<TEntity>(read));
+
+        if (typeof(IEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            filter = Builders<TEntity>.Filter.And(filter, Builders<TEntity>.Filter.Eq("IsDeleted", false));
+        }
+
+        VersionAccessor.Set(versioned, read + 1);
+
+        ReplaceOneResult result;
+
+        try
+        {
+            result = await collection.ReplaceOneAsync(filter, entity, cancellationToken: cancellationToken);
+        }
+        catch
+        {
+            VersionAccessor.Set(versioned, read);
+
+            throw;
+        }
+
+        if (result.MatchedCount == 0)
+        {
+            VersionAccessor.Set(versioned, read);
+
+            throw new ConcurrencyConflictException(typeof(TEntity), entity.Id, read);
+        }
+    }
+
+    /// <summary>
+    /// Inserts a versioned aggregate one version above the one it carries.
+    /// </summary>
+    private static async Task InsertVersionedAsync<TEntity>(IMongoCollection<TEntity> collection, TEntity entity, IVersionedAggregate versioned, bool translateDuplicateKey, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        var read = versioned.Version;
+
+        VersionAccessor.Set(versioned, read + 1);
+
+        try
+        {
+            await collection.InsertOneAsync(entity, cancellationToken: cancellationToken);
+        }
+        catch (MongoWriteException exception) when (translateDuplicateKey && exception.WriteError?.Category == ServerErrorCategory.DuplicateKey)
+        {
+            VersionAccessor.Set(versioned, read);
+
+            // Same id or same unique key: another writer created it first. Reading again finds theirs.
+            throw new ConcurrencyConflictException(typeof(TEntity), entity.Id, read, exception);
+        }
+        catch
+        {
+            VersionAccessor.Set(versioned, read);
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Matches the stored version; a document saved before the aggregate was versioned has no field and counts as 0.
+    /// </summary>
+    private static FilterDefinition<TEntity> VersionFilter<TEntity>(long version)
+    {
+        var builder = Builders<TEntity>.Filter;
+
+        if (version == 0)
+        {
+            return builder.Or(builder.Eq(VersionAccessor.Field, 0L), builder.Exists(VersionAccessor.Field, false));
+        }
+
+        return builder.Eq(VersionAccessor.Field, version);
+    }
+
+    /// <summary>
     /// Executes a transaction asynchronously.
     /// </summary>
     /// <param name="process">The process to execute within the transaction.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task that represents the asynchronous transaction operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown when the process is null.</exception>
+    /// <remarks>
+    /// Si el proceso o la confirmación fallan, la transacción se aborta y la excepción llega a quien llamó. Antes se
+    /// registraba y se tragaba: el handler seguía como si hubiera guardado y publicaba eventos de algo que no quedó
+    /// (pendings/415).
+    /// </remarks>
     public async Task TransactionAsync(Func<IMongoDatabase, IClientSessionHandle, Task> process, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(process);
+
         var client = serviceProvider.GetRequiredService<IMongoClient>();
 
         var database = client.GetDatabase(this.mongoOptions.Database);
@@ -283,9 +585,32 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
         }
         catch (Exception ex)
         {
-            await session.AbortTransactionAsync(cancellationToken);
-
             logger.LogError(ex, "Failed to execute transaction");
+
+            await AbortQuietlyAsync(session);
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Aborta la transacción si sigue abierta, sin tapar con su propio error el que la hizo fallar.
+    /// </summary>
+    private async Task AbortQuietlyAsync(IClientSessionHandle session)
+    {
+        if (!session.IsInTransaction)
+        {
+            return;
+        }
+
+        try
+        {
+            // Sin el token de quien llamó: si fue él quien canceló, la transacción debe abortarse igual.
+            await session.AbortTransactionAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to abort transaction");
         }
     }
 
@@ -351,7 +676,56 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
         var query = Query<TEntity>(criteria, tenant);
         var data = await query.ToListAsync(cancellationToken);
 
-        return Pagination<TEntity>.Create(data, totalCount, criteria.Skip, criteria.Limit);
+        return Pagination<TEntity>.Create(data, totalCount, limit: criteria.Limit, skip: criteria.Skip);
+    }
+
+    /// <summary>
+    /// Finds entities matching the specified criteria, always restricted to a scope decided by the server, asynchronously.
+    /// </summary>
+    /// <typeparam name="TEntity">The type of the entity.</typeparam>
+    /// <param name="criteria">The criteria to match.</param>
+    /// <param name="scope">The server-side condition every result must satisfy.</param>
+    /// <param name="tenant">The tenant identifier only for entities that inherit from <see cref="AggregateRoot"/>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that represents the asynchronous matching operation.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="criteria"/> or <paramref name="scope"/> is null.</exception>
+    public Task<Pagination<TEntity>> MatchingAsync<TEntity>(C.Criteria criteria, Expression<Func<TEntity, bool>> scope, Guid tenant, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+
+        return this.MatchingAsync(criteria, Builders<TEntity>.Filter.Where(scope), tenant, cancellationToken);
+    }
+
+    /// <summary>
+    /// Finds entities matching the specified criteria, always restricted to a scope decided by the server, asynchronously.
+    /// </summary>
+    /// <remarks>
+    /// The scope is joined with <c>AND</c> to the expression built from the criteria, not to its text: a scope pasted
+    /// into <c>Filters</c> can be escaped by an <c>|or|</c> placed before it (Kappali pendings/402 and 403).
+    /// </remarks>
+    /// <typeparam name="TEntity">The type of the entity.</typeparam>
+    /// <param name="criteria">The criteria to match.</param>
+    /// <param name="scope">The server-side filter every result must satisfy.</param>
+    /// <param name="tenant">The tenant identifier only for entities that inherit from <see cref="AggregateRoot"/>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that represents the asynchronous matching operation.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="criteria"/> or <paramref name="scope"/> is null.</exception>
+    public async Task<Pagination<TEntity>> MatchingAsync<TEntity>(C.Criteria criteria, FilterDefinition<TEntity> scope, Guid tenant, CancellationToken cancellationToken)
+        where TEntity : class, IEntityBase
+    {
+        ArgumentNullException.ThrowIfNull(criteria);
+        ArgumentNullException.ThrowIfNull(scope);
+
+        var requested = criteria.GetFilterExpression<TEntity>().ToFilterDefinition();
+        var filter = Builders<TEntity>.Filter.And(scope, requested).BuildFilter(tenant);
+
+        var totalCount = await this.GetCollection<TEntity>().CountDocumentsAsync(filter, cancellationToken: cancellationToken);
+
+        var query = this.QueryByFilter(criteria, filter);
+        var data = await query.ToListAsync(cancellationToken);
+
+        return Pagination<TEntity>.Create(data, totalCount, limit: criteria.Limit, skip: criteria.Skip);
     }
 
     /// <summary>
@@ -389,7 +763,7 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
         var query = Query<TEntity>(criteria, tenant);
         var data = await query.Project(projection).ToListAsync(cancellationToken);
 
-        return Pagination<TResult>.Create(data, totalCount, criteria.Skip, criteria.Limit);
+        return Pagination<TResult>.Create(data, totalCount, limit: criteria.Limit, skip: criteria.Skip);
     }
 
 
@@ -431,9 +805,18 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
 
         var filterCriteria = criteria.GetFilterExpression<TProjection>();
 
-        var filterDefinition = filterCriteria.ToFilterDefinition(true).BuildFilter(tenant);
+        var filterDefinition = filterCriteria.ToFilterDefinition(true);
 
         var bsonFilter = ((BsonDocumentFilterDefinition<TProjection>)filterDefinition).Document;
+
+        if (typeof(IEntity).IsAssignableFrom(typeof(TProjection)))
+        {
+            bsonFilter = new BsonDocument("$and", new BsonArray
+            {
+                bsonFilter,
+                new BsonDocument("$eq", new BsonArray { "$$entity.IsDeleted", false })
+            });
+        }
 
         var pipelineBase = new[]
         {
@@ -481,7 +864,7 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
 
         var data = resultList.Select(doc => BsonSerializer.Deserialize<TProjection>(doc)).ToList();
 
-        return Pagination<TProjection>.Create(data, totalCount, criteria.Skip, criteria.Limit);
+        return Pagination<TProjection>.Create(data, totalCount, limit: criteria.Limit, skip: criteria.Skip);
     }
 
     /// <summary>
@@ -491,22 +874,38 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
     /// <param name="criteria">The criteria containing the sort expression and order type.</param>
     /// <param name="tenant">The tenant identifier only for entities that inherit from <see cref="AggregateRoot"/>.</param>
     /// <returns>The sorted query.</returns>
+    /// <remarks>
+    /// With <see cref="MongoEngine.AzureDocumentDb"/> the query is always sorted: by <c>_id</c> when the criteria brings no
+    /// order, and with <c>_id</c> as the last tie-breaker when it does, so that pages neither repeat nor skip documents
+    /// that share the sort value (Kappali pendings/621).
+    /// </remarks>
     private IFindFluent<TEntity, TEntity> Query<TEntity>(C.Criteria criteria, Guid tenant)
         where TEntity : class, IEntityBase
     {
-        var collection = this.GetCollection<TEntity>();
         var filterExpression = criteria.GetFilterExpression<TEntity>();
-        var sortBy = criteria.GetSortByExpression<TEntity>();
 
         var filter = filterExpression.ToFilterDefinition().BuildFilter(tenant);
 
+        return this.QueryByFilter(criteria, filter);
+    }
+
+    /// <summary>
+    /// Applies the order, skip and limit of the criteria to a query over an already built filter.
+    /// </summary>
+    private IFindFluent<TEntity, TEntity> QueryByFilter<TEntity>(C.Criteria criteria, FilterDefinition<TEntity> filter)
+        where TEntity : class, IEntityBase
+    {
+        var collection = this.GetCollection<TEntity>();
+        var sortBy = criteria.GetSortByExpression<TEntity>();
+
         var query = collection.Find(filter);
 
-        if (sortBy != null)
-            if (criteria.OrderType == OrderTypes.Ascending)
-                query = query.SortBy(sortBy);
-            else
-                query = query.SortByDescending(sortBy);
+        var sort = this.BuildSort(collection, sortBy, criteria.OrderType);
+
+        if (sort != null)
+        {
+            query = query.Sort(sort);
+        }
 
         if (criteria.Skip.HasValue)
         {
@@ -519,6 +918,38 @@ public abstract class RepositoryBase(IServiceProvider serviceProvider, IOptions<
         }
 
         return query;
+    }
+
+    /// <summary>
+    /// Builds the order of a criteria query; null when the criteria brings none and the engine does not need one.
+    /// </summary>
+    private SortDefinition<TEntity> BuildSort<TEntity>(IMongoCollection<TEntity> collection, Expression<Func<TEntity, object>> sortBy, OrderTypes orderType)
+        where TEntity : class, IEntityBase
+    {
+        var builder = Builders<TEntity>.Sort;
+        var stableOrder = this.mongoOptions.Engine == MongoEngine.AzureDocumentDb;
+
+        if (sortBy == null)
+        {
+            return stableOrder ? StableOrderCollection<TEntity>.IdAscending : null;
+        }
+
+        var sort = orderType == OrderTypes.Ascending ? builder.Ascending(sortBy) : builder.Descending(sortBy);
+
+        if (!stableOrder)
+        {
+            return sort;
+        }
+
+        // Combining overwrites a repeated field, so a criteria that already sorts by _id would lose its direction.
+        var rendered = sort.Render(new RenderArgs<TEntity>(collection.DocumentSerializer, collection.Settings.SerializerRegistry));
+
+        if (rendered.Contains("_id"))
+        {
+            return sort;
+        }
+
+        return builder.Combine(sort, StableOrderCollection<TEntity>.IdAscending);
     }
 
     /// <summary>
