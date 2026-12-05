@@ -20,6 +20,15 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Middlewares;
 public static class MiddlewareExtensions
 {
     /// <summary>
+    /// Newtonsoft in camelCase, the same shape the error responses have.
+    /// </summary>
+    private static readonly Newtonsoft.Json.JsonSerializerSettings CatalogSettings = CodeDesignPlus.Net.Serializers.JsonSerializer.CreateSettings(settings =>
+    {
+        settings.ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver();
+        settings.Formatting = Newtonsoft.Json.Formatting.None;
+    });
+
+    /// <summary>
     /// Add the exception middleware to the application.
     /// </summary>
     /// <param name="app">The application builder.</param>
@@ -69,7 +78,7 @@ public static class MiddlewareExtensions
                     Layer = entry.Layer,
                 });
 
-            return x.Response.WriteAsJsonAsync(errors);
+            return x.Response.WriteAsync(CodeDesignPlus.Net.Serializers.JsonSerializer.Serialize(errors, CatalogSettings));
 
         });
 
