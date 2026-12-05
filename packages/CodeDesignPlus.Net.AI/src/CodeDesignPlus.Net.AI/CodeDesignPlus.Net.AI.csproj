@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <ProjectGuid>{F7A1B2C3-AI01-4000-A001-000000000002}</ProjectGuid>
+    <ProjectGuid>{94EA01E5-FBBA-499B-9AED-F3F2CC747A64}</ProjectGuid>
     <PublishAot>false</PublishAot>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
