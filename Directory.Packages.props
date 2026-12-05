@@ -38,8 +38,6 @@
     <PackageVersion Include="Hangfire.Dashboard.BasicAuthorization" Version="1.0.2" />
     <PackageVersion Include="Hangfire.Mongo" Version="1.17.2" />
     <PackageVersion Include="Hangfire.Redis.StackExchange" Version="1.13.0" />
-    <PackageVersion Include="IdentityServer4" Version="4.1.2" />
-    <PackageVersion Include="IdentityServer4.AccessTokenValidation" Version="3.0.1" />
     <PackageVersion Include="MediatR" Version="13.0.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
     <PackageVersion Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.14" />
