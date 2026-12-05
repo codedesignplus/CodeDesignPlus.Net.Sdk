@@ -3,34 +3,31 @@ using System.Reflection;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.DependencyInjection;
-using Swashbuckle.AspNetCore.SwaggerGen;
 
-namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Swagger;
+namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 
 /// <summary>
-/// Da a cada tipo el id de esquema de siempre y desambigua, siempre igual, los nombres que comparten dos tipos.
+/// Gives every type the schema id it always had, and tells apart, always the same way, the names two types share.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Swashbuckle usa el nombre corto del tipo como id del esquema y, si dos tipos de namespaces distintos se llaman
-/// igual, la generación entera falla con «Can't use schemaId … The same schemaId is already used». Pasó al declarar
-/// las respuestas de las GET (pendings/753): <c>LicenseDto</c> de <c>License</c> y de <c>Order</c> en ms-licenses, y
-/// los dos <c>File</c> de ms-filestorage. El Swagger respondía 500.
+/// The id of a schema is the short name of its type, and a generic one has its arguments in front
+/// (<c>CityDtoPagination</c> for <c>Pagination&lt;CityDto&gt;</c>): the ids Swashbuckle gave, which the clients and
+/// the MCP gateway already know. Microsoft.AspNetCore.OpenApi would name them differently (<c>PaginationOfCityDto</c>).
 /// </para>
 /// <para>
-/// Antes de dar el primer id se recorren los tipos de todas las operaciones (cuerpos, respuestas y lo que contienen).
-/// Un nombre corto que lleva más de un tipo es ambiguo, y <b>todos</b> esos tipos van con el segmento del namespace
-/// que los distingue (<c>LicenseLicenseDto</c> y <c>OrderLicenseDto</c>). No depende del orden en que se generan los
-/// esquemas: la primera versión le dejaba el nombre corto al primero que lo pedía, y producción y el arnés lo daban
-/// a tipos distintos. Los demás tipos conservan el id de Swashbuckle (<c>CityDtoPagination</c> para
-/// <c>Pagination&lt;CityDto&gt;</c>).
+/// Two types of different namespaces with the same name (<c>LicenseDto</c> of <c>License</c> and of <c>Order</c> in
+/// ms-licenses, the two <c>File</c> of ms-filestorage) would share an id. Before giving the first id, the types of every
+/// operation are walked (bodies, responses and what they contain): a short name more than one type carries is ambiguous,
+/// and <b>all</b> those types get the segment of the namespace that tells them apart (<c>LicenseLicenseDto</c> and
+/// <c>OrderLicenseDto</c>). It does not depend on the order the schemas are generated in.
 /// </para>
 /// </remarks>
-/// <param name="services">Los servicios de la aplicación, para leer las operaciones de los controllers.</param>
+/// <param name="services">The application services, to read the operations of the controllers.</param>
 public sealed class SchemaIdSelector(IServiceProvider services)
 {
     /// <summary>
-    /// Segmentos de namespace que no distinguen nada: se saltan al buscar el prefijo.
+    /// Namespace segments that tell nothing apart: they are skipped when looking for the prefix.
     /// </summary>
     private static readonly HashSet<string> GenericSegments = new(StringComparer.Ordinal)
     {
@@ -45,10 +42,10 @@ public sealed class SchemaIdSelector(IServiceProvider services)
     private readonly ConcurrentDictionary<string, Type> owners = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// El id del esquema de un tipo; siempre el mismo para el mismo tipo.
+    /// The schema id of a type; always the same for the same type.
     /// </summary>
-    /// <param name="type">El tipo.</param>
-    /// <returns>El id del esquema.</returns>
+    /// <param name="type">The type.</param>
+    /// <returns>The schema id.</returns>
     public string Select(Type type)
     {
         ArgumentNullException.ThrowIfNull(type);
@@ -63,8 +60,8 @@ public sealed class SchemaIdSelector(IServiceProvider services)
         if (this.ambiguous.Value.Contains(ShortName(type)))
             id = Prefix(type) + id;
 
-        // Red de seguridad: un tipo que no salió en el recorrido (un filtro que añade esquemas, por ejemplo) y choca
-        // con otro. Se usa el nombre completo para no romper la generación.
+        // Safety net: a type the walk did not reach (one a transformer adds, for example) that collides with another.
+        // The full name is used so the generation does not break.
         if (this.owners.GetOrAdd(id, type) == type)
             return id;
 
@@ -76,7 +73,7 @@ public sealed class SchemaIdSelector(IServiceProvider services)
     }
 
     /// <summary>
-    /// El mismo id que daría Swashbuckle: el nombre corto, y en un genérico los argumentos delante.
+    /// The short name, and in a generic type the arguments in front.
     /// </summary>
     private string Default(Type type)
     {
@@ -98,7 +95,7 @@ public sealed class SchemaIdSelector(IServiceProvider services)
     }
 
     /// <summary>
-    /// Los nombres cortos que llevan dos o más tipos entre los que aparecen en las operaciones.
+    /// The short names two or more of the types the operations use share.
     /// </summary>
     private static HashSet<string> FindAmbiguousNames(IServiceProvider services)
     {
@@ -152,17 +149,4 @@ public sealed class SchemaIdSelector(IServiceProvider services)
         || type.Namespace.StartsWith("Microsoft", StringComparison.Ordinal)
         || type.Namespace.StartsWith("Newtonsoft", StringComparison.Ordinal)
         || type.Namespace.StartsWith("NodaTime", StringComparison.Ordinal);
-}
-
-/// <summary>
-/// Conecta <see cref="SchemaIdSelector"/> con SwaggerGen, que necesita los servicios de la aplicación.
-/// </summary>
-/// <param name="selector">El selector de la aplicación.</param>
-internal sealed class ConfigureSchemaIds(SchemaIdSelector selector) : Microsoft.Extensions.Options.IConfigureOptions<SwaggerGenOptions>
-{
-    /// <summary>
-    /// Registra el selector como el que da los ids de esquema.
-    /// </summary>
-    /// <param name="options">Las opciones de SwaggerGen.</param>
-    public void Configure(SwaggerGenOptions options) => options.CustomSchemaIds(selector.Select);
 }

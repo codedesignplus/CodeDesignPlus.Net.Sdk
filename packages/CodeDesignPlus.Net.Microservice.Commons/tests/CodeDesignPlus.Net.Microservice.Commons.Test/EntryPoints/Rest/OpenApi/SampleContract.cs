@@ -1,5 +1,5 @@
 using CodeDesignPlus.Net.Core.Abstractions.Attributes;
-using CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Swagger;
+using CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 using CodeDesignPlus.Net.ValueObjects.Financial;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using NodaTime;
 
-namespace CodeDesignPlus.Net.Microservice.Commons.Test.EntryPoints.Rest.Swagger;
+namespace CodeDesignPlus.Net.Microservice.Commons.Test.EntryPoints.Rest.OpenApi;
 
 // Las mismas formas que tienen los contratos de los micros (pendings/753): un value object del dominio con setters
 // privados y constructor [JsonConstructor], fechas de NodaTime, un enum que viaja como entero, dinero de entrada y
@@ -182,6 +182,14 @@ public sealed class SampleAmountDto
 [Route("api/[controller]")]
 public sealed class SampleController : ControllerBase
 {
+    /// <summary>
+    /// Creates a sample.
+    /// </summary>
+    /// <remarks>
+    /// The <c>code</c> is unique.
+    /// </remarks>
+    /// <param name="data">The sample to create.</param>
+    /// <response code="204">The sample was created.</response>
     [HttpPost]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public IActionResult Create([FromBody] CreateSampleDto data) => this.NoContent();
