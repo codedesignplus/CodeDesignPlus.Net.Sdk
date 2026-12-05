@@ -6,7 +6,7 @@ using System.Xml.Linq;
 namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 
 /// <summary>
-/// The XML documentation of the entry assembly of the microservice (the Rest project), read at run time.
+/// The XML documentation of the assemblies of the microservice, read at run time.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -17,30 +17,40 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 /// Swashbuckle did.
 /// </para>
 /// <para>
+/// Each type is looked up in the documentation of its own assembly: the actions in the Rest project, the DTOs in the
+/// Application project. Reading only the entry assembly left every DTO without its descriptions. An assembly is read
+/// the first time one of its types is asked for.
+/// </para>
+/// <para>
 /// Without the file the document is generated anyway, without the descriptions.
 /// </para>
 /// </remarks>
 public sealed partial class XmlComments
 {
-    private readonly Dictionary<string, XElement> members;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Assembly, Dictionary<string, XElement>> assemblies = new();
 
     /// <summary>
-    /// Reads the documentation of an assembly.
+    /// Reads the documentation of the entry assembly; the others are read when one of their types is asked for.
     /// </summary>
-    /// <param name="assembly">The assembly; its documentation is <c>{name}.xml</c> in the folder of the application.</param>
+    /// <param name="assembly">The entry assembly; its documentation is <c>{name}.xml</c> in the folder of the application.</param>
     public XmlComments(Assembly assembly)
     {
         ArgumentNullException.ThrowIfNull(assembly);
 
+        this.Members(assembly);
+    }
+
+    private Dictionary<string, XElement> Members(Assembly assembly) => this.assemblies.GetOrAdd(assembly, static assembly =>
+    {
         var path = Path.Combine(AppContext.BaseDirectory, $"{assembly.GetName().Name}.xml");
 
-        this.members = File.Exists(path)
+        return File.Exists(path)
             ? XDocument.Load(path).Descendants("member")
                 .Where(x => x.Attribute("name") is not null)
                 .GroupBy(x => x.Attribute("name").Value, StringComparer.Ordinal)
                 .ToDictionary(x => x.Key, x => x.First(), StringComparer.Ordinal)
             : new Dictionary<string, XElement>(StringComparer.Ordinal);
-    }
+    });
 
     /// <summary>
     /// The documentation of a method, or <see langword="null"/> if it has none.
@@ -51,7 +61,7 @@ public sealed partial class XmlComments
     {
         ArgumentNullException.ThrowIfNull(method);
 
-        return this.members.GetValueOrDefault(MethodId(method));
+        return method.DeclaringType is null ? null : this.Members(method.DeclaringType.Assembly).GetValueOrDefault(MethodId(method));
     }
 
     /// <summary>
@@ -63,7 +73,7 @@ public sealed partial class XmlComments
     {
         ArgumentNullException.ThrowIfNull(type);
 
-        return this.members.GetValueOrDefault($"T:{TypeName(type)}");
+        return this.Members(type.Assembly).GetValueOrDefault($"T:{TypeName(type)}");
     }
 
     /// <summary>
@@ -82,7 +92,7 @@ public sealed partial class XmlComments
             _ => null
         };
 
-        return prefix is null || member.DeclaringType is null ? null : this.members.GetValueOrDefault($"{prefix}:{TypeName(member.DeclaringType)}.{member.Name}");
+        return prefix is null || member.DeclaringType is null ? null : this.Members(member.DeclaringType.Assembly).GetValueOrDefault($"{prefix}:{TypeName(member.DeclaringType)}.{member.Name}");
     }
 
     /// <summary>

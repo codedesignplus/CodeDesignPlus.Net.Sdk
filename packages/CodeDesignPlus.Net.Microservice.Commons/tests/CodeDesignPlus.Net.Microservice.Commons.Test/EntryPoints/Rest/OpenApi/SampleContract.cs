@@ -70,6 +70,10 @@ public sealed class CreateSampleDto
 
     public MoneyInput Price { get; set; }
 
+    /// <summary>
+    /// The short code of the sample.
+    /// </summary>
+    /// <example>CC</example>
     public string Code { get; set; }
 
     public string Email { get; set; }
@@ -178,6 +182,9 @@ public sealed class SampleAmountDto
     public long Consecutive { get; set; }
 }
 
+/// <summary>
+/// The samples of the contract.
+/// </summary>
 [ApiController]
 [Route("api/[controller]")]
 public sealed class SampleController : ControllerBase
@@ -223,6 +230,16 @@ public sealed class SampleController : ControllerBase
     [ExcludeFromMcp]
     [ProducesResponseType<SampleDto>(StatusCodes.Status200OK)]
     public IActionResult GetInternal() => this.Ok(new SampleDto());
+
+    /// <summary>
+    /// Searches the samples.
+    /// </summary>
+    /// <param name="criteria">Filters, order and paging.</param>
+    /// <returns>A page of samples.</returns>
+    [HttpGet("search")]
+    [AllowAnonymous]
+    [ProducesResponseType<CodeDesignPlus.Net.Core.Abstractions.Models.Pager.Pagination<SampleDto>>(StatusCodes.Status200OK)]
+    public IActionResult Search([FromQuery] CodeDesignPlus.Net.Core.Abstractions.Models.Criteria.Criteria criteria) => this.Ok();
 
     [HttpGet("public")]
     [AllowAnonymous]

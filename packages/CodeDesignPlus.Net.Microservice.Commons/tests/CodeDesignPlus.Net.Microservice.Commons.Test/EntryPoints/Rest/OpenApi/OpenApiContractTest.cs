@@ -301,7 +301,107 @@ public class OpenApiContractTest
         Assert.Equal(SecuritySchemeType.Http, scheme.Type);
         Assert.Equal("bearer", scheme.Scheme);
         Assert.Equal("JWT", scheme.BearerFormat);
-        Assert.Single(document.Security!);
+
+        // In the main document the token goes on each operation that checks it, so the anonymous ones show no lock.
+        Assert.Empty(document.Security ?? []);
+        Assert.Single(document.Paths["/api/Sample"].Operations[HttpMethod.Post].Security!);
+        Assert.Empty(document.Paths["/api/Sample/public"].Operations[HttpMethod.Get].Security ?? []);
+
+        // The MCP gateway forwards the token to every tool: one requirement for the whole document.
+        Assert.Single((await Document(OpenApiDocuments.Mcp)).Security!);
+    }
+
+    [Fact]
+    public async Task GetDocument_OAuth_IsAnAlternativeToTheBearer()
+    {
+        var document = await Build(withSdk: true, [], OAuthSettings).GetRequiredKeyedService<IOpenApiDocumentProvider>(OpenApiDocuments.Main).GetOpenApiDocumentAsync();
+        var scheme = document.Components.SecuritySchemes[CoreDocumentTransformer.OAuthScheme];
+        var flow = scheme.Flows.AuthorizationCode;
+
+        Assert.Equal(SecuritySchemeType.OAuth2, scheme.Type);
+        Assert.Equal("https://login.example.com/authorize", flow.AuthorizationUrl.ToString());
+        Assert.Equal("https://login.example.com/token", flow.TokenUrl.ToString());
+        Assert.Equal("Access the API", flow.Scopes["api://sample/access_as_user"]);
+
+        var security = document.Paths["/api/Sample"].Operations[HttpMethod.Post].Security!;
+
+        Assert.Equal(2, security.Count);
+        Assert.Contains(security, x => x.Values.Any(scopes => scopes.Contains("api://sample/access_as_user")));
+
+        // The MCP document does not offer the sign-in.
+        var mcp = await Build(withSdk: true, [], OAuthSettings).GetRequiredKeyedService<IOpenApiDocumentProvider>(OpenApiDocuments.Mcp).GetOpenApiDocumentAsync();
+
+        Assert.False(mcp.Components.SecuritySchemes.ContainsKey(CoreDocumentTransformer.OAuthScheme));
+    }
+
+    [Fact]
+    public void AddCoreOpenApi_OAuthWithoutClientId_Throws()
+    {
+        var settings = OAuthSettings.Where(x => x.Key != "ApiReference:OAuth:ClientId").ToDictionary();
+
+        Assert.Throws<CodeDesignPlus.Net.Core.Exceptions.CoreException>(() => Build(withSdk: true, [], settings));
+    }
+
+    [Fact]
+    public async Task GetDocument_ErrorResponses_CarryTheProblemDetails()
+    {
+        var document = await Document();
+        var create = document.Paths["/api/Sample"].Operations[HttpMethod.Post];
+        var anonymous = document.Paths["/api/Sample/public"].Operations[HttpMethod.Get];
+
+        Assert.Equal(["204", "400", "401", "403", "500"], create.Responses.Keys.Order());
+        Assert.Equal(["200", "400", "500"], anonymous.Responses.Keys.Order());
+
+        var body = Assert.IsType<OpenApiSchemaReference>(create.Responses["400"].Content[ErrorResponsesTransformer.MediaType].Schema);
+
+        Assert.Equal(ErrorResponsesTransformer.SchemaId, body.Reference.Id);
+        Assert.Null(create.Responses["401"].Content);
+
+        // What the ExceptionMiddleware adds goes inside extensions, as Newtonsoft writes it.
+        var extensions = document.Components.Schemas[ErrorResponsesTransformer.SchemaId].Properties["extensions"].Properties;
+
+        Assert.Contains("invalid_params", extensions.Keys);
+        Assert.Contains("error_code", extensions.Keys);
+    }
+
+    [Fact]
+    public async Task GetDocument_RequestBody_OffersPlainJsonFirst()
+    {
+        var create = (await Document()).Paths["/api/Sample"].Operations[HttpMethod.Post];
+
+        Assert.Equal(RequestBodyMediaTypeTransformer.Json, create.RequestBody!.Content!.Keys.First());
+        Assert.DoesNotContain(RequestBodyMediaTypeTransformer.JsonPatch, create.RequestBody.Content.Keys);
+    }
+
+    [Fact]
+    public async Task GetDocument_Criteria_ExplainsEachParameter()
+    {
+        var search = (await Document()).Paths["/api/Sample/search"].Operations[HttpMethod.Get];
+        var parameters = search.Parameters!.ToDictionary(x => x.Name, StringComparer.OrdinalIgnoreCase);
+
+        Assert.Contains("|and|", parameters["filters"].Description, StringComparison.Ordinal);
+        Assert.Equal("name~=ced|and|isActive=true", parameters["filters"].Example!.GetValue<string>());
+        Assert.False(string.IsNullOrWhiteSpace(parameters["orderBy"].Description));
+        Assert.Equal(10, parameters["limit"].Example!.GetValue<int>());
+
+        // The param of the action does not land on the first property of the criteria.
+        Assert.DoesNotContain(parameters.Values, x => x.Description == "Filters, order and paging.");
+
+        // The returns describes the success.
+        Assert.Equal("A page of samples.", search.Responses["200"].Description);
+    }
+
+    [Fact]
+    public async Task GetDocument_XmlComments_ReachTheTagsAndTheExamples()
+    {
+        var document = await Document();
+
+        Assert.Contains(document.Tags!, x => x.Name == "Sample" && x.Description == "The samples of the contract.");
+
+        var code = document.Components.Schemas[nameof(CreateSampleDto)].Properties["code"];
+
+        Assert.Equal("The short code of the sample.", code.Description);
+        Assert.Equal("CC", Assert.Single(code.Examples!).GetValue<string>());
     }
 
     [Fact]
@@ -403,7 +503,8 @@ public class OpenApiContractTest
     {
         var create = (await Document()).Paths["/api/Sample"].Operations[HttpMethod.Post];
 
-        Assert.Equal("Creates a sample.", create.Summary);
+        // The summary is the title: without the final period.
+        Assert.Equal("Creates a sample", create.Summary);
         Assert.Equal("The `code` is unique.", create.Description);
         Assert.Equal("The sample to create.", create.RequestBody.Description);
         Assert.Equal("The sample was created.", create.Responses["204"].Description);
@@ -458,14 +559,31 @@ public class OpenApiContractTest
     /// The services of a REST like the ones of the microservices: controllers with Newtonsoft and NodaTime, and the
     /// OpenAPI documents of the SDK or the default one.
     /// </summary>
+    private static readonly Dictionary<string, string> OAuthSettings = new()
+    {
+        ["ApiReference:OAuth:Enable"] = "true",
+        ["ApiReference:OAuth:AuthorizationUrl"] = "https://login.example.com/authorize",
+        ["ApiReference:OAuth:TokenUrl"] = "https://login.example.com/token",
+        ["ApiReference:OAuth:ClientId"] = "sample-docs",
+        ["ApiReference:OAuth:Scopes:0:Name"] = "api://sample/access_as_user",
+        ["ApiReference:OAuth:Scopes:0:Description"] = "Access the API"
+    };
+
     private static IServiceProvider Build(bool withSdk, params Type[] extraControllers) => Create(withSdk, extraControllers).Services;
 
-    private static WebApplication Create(bool withSdk, params Type[] extraControllers)
+    private static IServiceProvider Build(bool withSdk, Type[] extraControllers, IDictionary<string, string> settings) => Create(withSdk, extraControllers, settings).Services;
+
+    private static WebApplication Create(bool withSdk, params Type[] extraControllers) => Create(withSdk, extraControllers, null);
+
+    private static WebApplication Create(bool withSdk, Type[] extraControllers, IDictionary<string, string> settings)
     {
         var builder = WebApplication.CreateBuilder();
 
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(Settings);
+
+        if (settings is not null)
+            builder.Configuration.AddInMemoryCollection(settings);
 
         builder.Services
             .AddControllers()
