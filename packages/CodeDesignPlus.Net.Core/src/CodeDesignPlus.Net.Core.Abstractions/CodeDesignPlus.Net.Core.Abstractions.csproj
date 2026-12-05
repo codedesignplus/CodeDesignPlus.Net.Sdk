@@ -2,7 +2,6 @@
   <PropertyGroup>
     <ProjectGuid>{4D248D36-3C0D-4857-A03E-C96B8C9A9C66}</ProjectGuid>
     <PublishAot>false</PublishAot>
-    <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Authors>CodeDesignPlus</Authors>
@@ -33,9 +32,9 @@
     <DocumentationFile>..\..\docs\CSharp Doc\CodeDesignPlus.Net.Core.Abstractions.xml</DocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.7" />
-    <PackageReference Include="NodaTime" Version="3.2.2" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="NodaTime" />
   </ItemGroup>
 </Project>

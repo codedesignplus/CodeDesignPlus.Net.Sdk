@@ -1,4 +1,4 @@
-using MediatR;
+using Mediator;
 
 namespace CodeDesignPlus.Net.Microservice.Commons.Test.Helpers.Application.Queries;
 

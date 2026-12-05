@@ -2,7 +2,6 @@
   <PropertyGroup>
     <ProjectGuid>{917F303B-52CF-4731-A84A-29D5F859F110}</ProjectGuid>
     <PublishAot>false</PublishAot>
-    <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <Authors>CodeDesignPlus</Authors>
@@ -33,7 +32,7 @@
     <DocumentationFile>..\..\docs\CSharp Doc\CodeDesignPlus.Net.Redis.PubSub.Abstractions.xml</DocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\..\CodeDesignPlus.Net.Exceptions\src\CodeDesignPlus.Net.Exceptions\CodeDesignPlus.Net.Exceptions.csproj" />

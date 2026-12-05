@@ -1,0 +1,507 @@
+using System.Net.Http;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
+using CodeDesignPlus.Net.Microservice.Commons.FluentValidation;
+using CodeDesignPlus.Net.ValueObjects.Financial;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.OpenApi;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.OpenApi;
+using NodaTime;
+using NodaTime.Serialization.JsonNet;
+
+namespace CodeDesignPlus.Net.Microservice.Commons.Test.EntryPoints.Rest.OpenApi;
+
+/// <summary>
+/// The OpenAPI documents <c>AddCoreOpenApi</c> builds describe the contract Newtonsoft serializes.
+/// </summary>
+/// <remarks>
+/// The control test (<see cref="Verify_WithoutTheSdkSetup_DetectsEveryDefect"/>) is what gives value to the rest: with
+/// Microsoft.AspNetCore.OpenApi without the SDK setup, the verifier has to find every defect of the default generator.
+/// If one day it stops finding them, the green of the others proves nothing.
+/// </remarks>
+public class OpenApiContractTest
+{
+    private static readonly Type[] Inputs = [typeof(CreateSampleDto)];
+
+    private static readonly Type[] Outputs = [typeof(SampleDto)];
+
+    private static readonly Dictionary<string, string> Settings = new()
+    {
+        ["Core:Id"] = Guid.NewGuid().ToString(),
+        ["Core:Business"] = "CodeDesignPlus",
+        ["Core:AppName"] = "ms-sample",
+        ["Core:TypeEntryPoint"] = "rest",
+        ["Core:Version"] = "v1",
+        ["Core:Description"] = "Sample contract",
+        ["Core:Contact:Name"] = "CodeDesignPlus",
+        ["Core:Contact:Email"] = "contact@codedesignplus.com"
+    };
+
+    [Fact]
+    public async Task Verify_WithTheSdkSetup_FindsNoMismatch()
+    {
+        var services = Build(withSdk: true);
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, Inputs, Outputs);
+
+        Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
+    }
+
+    [Fact]
+    public async Task Verify_TheMcpDocument_FindsNoMismatch()
+    {
+        var services = Build(withSdk: true);
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, Inputs, Outputs, OpenApiDocuments.Mcp);
+
+        Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
+    }
+
+    [Fact]
+    public async Task Verify_WithoutTheSdkSetup_DetectsEveryDefect()
+    {
+        var services = Build(withSdk: false);
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, Inputs, Outputs);
+
+        // A computed property: Newtonsoft ignores it in the body and the schema lets a client send it.
+        Assert.Contains(mismatches, x => x.Type == typeof(SampleSpot) && x.Property == "label" && x.Kind == ContractMismatchKind.WritableButIgnored);
+
+        // NodaTime described as an object.
+        Assert.Contains(mismatches, x => x.Type == typeof(LocalDate) && x.Kind == ContractMismatchKind.ConverterNotDescribedAsValue);
+
+        // [Newtonsoft.Json.JsonIgnore] the schema does not see.
+        Assert.Contains(mismatches, x => x.Type == typeof(CreateSampleDto) && x.Property == "platformIssuer" && x.Kind == ContractMismatchKind.NotSerialized);
+        Assert.Contains(mismatches, x => x.Type == typeof(SampleSpot) && x.Property == "isAssigned" && x.Kind == ContractMismatchKind.NotSerialized);
+
+        // [System.Text.Json...JsonIgnore] hiding what Newtonsoft does write.
+        Assert.Contains(mismatches, x => x.Type == typeof(SampleDto) && x.Property == "key" && x.Kind == ContractMismatchKind.MissingInSchema);
+    }
+
+    [Fact]
+    public async Task Verify_ScanningTheControllers_ReachesTheBodyTypes()
+    {
+        var services = Build(withSdk: false);
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services);
+
+        Assert.Contains(mismatches, x => x.Type == typeof(SampleSpot) && x.Kind == ContractMismatchKind.WritableButIgnored);
+    }
+
+    [Fact]
+    public async Task GetDocument_NodaTimeTypes_AreInlineStrings()
+    {
+        var document = await Document();
+        var properties = document.Components.Schemas[nameof(CreateSampleDto)].Properties;
+
+        AssertString(properties["startDate"], "date", "2026-11-25");
+        AssertString(properties["endDate"], "date", "2026-11-25");
+        AssertString(properties["at"], "date-time", "2026-11-25T15:00:00Z");
+        AssertString(properties["opensAt"], null, "10:00:00");
+        AssertString(properties["length"], null, "1:30:00");
+
+        Assert.True(properties["endDate"].Has(JsonSchemaType.Null));
+        Assert.False(properties["startDate"].Has(JsonSchemaType.Null));
+
+        // No component for NodaTime nor for what it has inside.
+        Assert.DoesNotContain(document.Components.Schemas.Keys, x => x is "LocalDate" or "Instant" or "CalendarSystem" or "Era");
+    }
+
+    [Fact]
+    public async Task GetDocument_ValueObjectFilledByTheConstructor_IsWritable()
+    {
+        var spot = (await Document()).Components.Schemas[nameof(SampleSpot)].Properties;
+
+        Assert.False(spot["id"].ReadOnly);
+        Assert.False(spot["number"].ReadOnly);
+
+        // Computed and without a constructor parameter: read-only.
+        Assert.True(spot["label"].ReadOnly);
+
+        Assert.False(spot.ContainsKey("isAssigned"));
+    }
+
+    [Fact]
+    public async Task GetDocument_JsonIgnoreOfEachEngine_FollowsNewtonsoft()
+    {
+        var schemas = (await Document()).Components.Schemas;
+
+        Assert.False(schemas[nameof(CreateSampleDto)].Properties.ContainsKey("platformIssuer"));
+        Assert.True(schemas[nameof(SampleDto)].Properties.ContainsKey("key"));
+    }
+
+    [Fact]
+    public async Task GetDocument_Long_IsOnlyAnInteger()
+    {
+        var total = (await Document()).Components.Schemas[nameof(SampleSummaryDto)].Properties["totalDue"];
+
+        Assert.Equal(JsonSchemaType.Integer, total.Type);
+        Assert.Null(total.Pattern);
+    }
+
+    [Fact]
+    public async Task GetDocument_Enum_KeepsIntegersAndNamesThem()
+    {
+        var status = (await Document()).Components.Schemas[nameof(SampleStatus)];
+
+        Assert.Equal(JsonSchemaType.Integer, status.Type);
+        Assert.Equal([0L, 1L, 5L], status.Enum.Select(x => x.GetValue<long>()));
+
+        var names = Assert.IsType<JsonNodeExtension>(status.Extensions[EnumSchemaTransformer.VarNamesExtension]);
+
+        Assert.Equal(["Draft", "Active", "Cancelled"], names.Node.AsArray().Select(x => x.GetValue<string>()));
+        Assert.Contains("5 = Cancelled", status.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetDocument_Money_SaysTheUnitOfEachAmount()
+    {
+        var schemas = (await Document()).Components.Schemas;
+
+        Assert.Contains("major unit", schemas[nameof(MoneyInput)].Properties["amount"].Description, StringComparison.Ordinal);
+        Assert.Contains("minor unit", schemas[nameof(Money)].Properties["amount"].Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetDocument_TenantHeader_OnlyOnOperationsThatNeedAUser()
+    {
+        var paths = (await Document()).Paths;
+
+        var create = paths["/api/Sample"].Operations[HttpMethod.Post];
+        var header = Assert.Single(create.Parameters!, x => x.Name == TenantHeaderOperationTransformer.HeaderName);
+
+        Assert.Equal(ParameterLocation.Header, header.In);
+        Assert.Equal("uuid", header.Schema.Format);
+
+        var anonymous = paths["/api/Sample/public"].Operations[HttpMethod.Get];
+
+        Assert.DoesNotContain(anonymous.Parameters ?? [], x => x.Name == TenantHeaderOperationTransformer.HeaderName);
+    }
+
+    [Fact]
+    public async Task GetDocument_CommandValidator_ReachesTheDtoSchema()
+    {
+        var schema = (await Document()).Components.Schemas[nameof(CreateSampleDto)];
+        var properties = schema.Properties;
+
+        Assert.Contains("id", schema.Required!);
+        Assert.Contains("code", schema.Required!);
+
+        // A rule with When depends on another value: not required.
+        Assert.DoesNotContain("notes", schema.Required);
+
+        Assert.Equal(1, properties["code"].MinLength);
+        Assert.Equal(32, properties["code"].MaxLength);
+        Assert.Equal("^[A-Z0-9-]+$", properties["code"].Pattern);
+        Assert.False(properties["code"].Has(JsonSchemaType.Null));
+        Assert.Equal("email", properties["email"].Format);
+        Assert.Equal("1", properties["seats"].Minimum);
+        Assert.Equal("500", properties["seats"].Maximum);
+
+        // JSON Schema 2020-12: the exclusive bound is a number.
+        Assert.Equal("0", properties["rate"].ExclusiveMinimum);
+        Assert.Null(properties["rate"].Minimum);
+
+        // A rule of the command on something the body does not have does not invent a property.
+        Assert.False(properties.ContainsKey("internal"));
+    }
+
+    [Fact]
+    public async Task GetDocument_BodyThatIsTheCommand_UsesItsOwnValidator()
+    {
+        var schema = (await Document()).Components.Schemas[nameof(RenameSampleCommand)];
+
+        Assert.Contains("name", schema.Required!);
+        Assert.Equal(3, schema.Properties["name"].MinLength);
+        Assert.Equal(64, schema.Properties["name"].MaxLength);
+        Assert.DoesNotContain("id", schema.Required ?? new HashSet<string>());
+    }
+
+    [Fact]
+    public async Task GetDocument_TwoTypesWithTheSameName_GetDistinctIds()
+    {
+        var schemas = (await Document(OpenApiDocuments.Main, typeof(DuplicateNamesController))).Components.Schemas;
+
+        var licenses = schemas.Where(x => x.Key.EndsWith("LicenseDto", StringComparison.Ordinal)).ToList();
+
+        // Both get a prefix: neither keeps the short name, so the result does not depend on the order the schemas are
+        // generated in.
+        Assert.Equal(2, licenses.Count);
+        Assert.DoesNotContain(licenses, x => x.Key == "LicenseDto");
+        Assert.True(schemas["LicenseLicenseDto"].Properties.ContainsKey("name"));
+        Assert.True(schemas["OrderLicenseDto"].Properties.ContainsKey("seats"));
+
+        // The usual ids do not change, the generic ones included.
+        Assert.True(schemas.ContainsKey(nameof(SampleDto)));
+        Assert.True(schemas.ContainsKey("SampleDtoPagination"));
+    }
+
+    [Theory]
+    [InlineData("/openapi/v1.json", 200)]
+    [InlineData("/openapi/mcp.json", 200)]
+    [InlineData("/scalar/", 200)]
+    [InlineData("/swagger/v1/swagger.json", 404)]
+    [InlineData("/swagger/index.html", 404)]
+    public async Task UseCoreOpenApi_ServesTheDocumentsAndScalar(string path, int expected)
+    {
+        await using var app = await Start(withSdk: true);
+
+        var response = await app.GetTestClient().GetAsync(path);
+
+        Assert.Equal(expected, (int)response.StatusCode);
+    }
+
+    [Fact]
+    public async Task UseCoreOpenApi_DocumentVersions_MainIs31AndMcpIs30()
+    {
+        Assert.StartsWith("3.1", (await Json(OpenApiDocuments.Main))["openapi"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.StartsWith("3.0", (await Json(OpenApiDocuments.Mcp))["openapi"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetDocument_OperationIds_AreControllerAndActionAndUnique()
+    {
+        var document = await Document();
+        var operations = document.Paths.SelectMany(x => x.Value.Operations.Values).ToList();
+
+        Assert.All(operations, x => Assert.False(string.IsNullOrWhiteSpace(x.OperationId)));
+        Assert.Equal(operations.Count, operations.Select(x => x.OperationId).Distinct().Count());
+        Assert.Equal("Sample_Create", document.Paths["/api/Sample"].Operations[HttpMethod.Post].OperationId);
+        Assert.Equal("Sample_GetSummary", document.Paths["/api/Sample/summary"].Operations[HttpMethod.Get].OperationId);
+    }
+
+    [Fact]
+    public async Task GetDocument_McpDocument_HasEveryOperationButTheExcluded()
+    {
+        var normal = await Document();
+        var mcp = await Document(OpenApiDocuments.Mcp);
+
+        Assert.True(normal.Paths.ContainsKey("/api/Sample/internal"));
+        Assert.False(mcp.Paths.ContainsKey("/api/Sample/internal"));
+
+        // Everything else, as in the main document.
+        Assert.Equal(normal.Paths.Keys.Where(x => x != "/api/Sample/internal").OrderBy(x => x), mcp.Paths.Keys.OrderBy(x => x));
+
+        Assert.Equal("/", Assert.Single(mcp.Servers!).Url);
+        Assert.Empty(normal.Servers ?? []);
+        Assert.Equal("Sample_GetSummary", mcp.Paths["/api/Sample/summary"].Operations[HttpMethod.Get].OperationId);
+        Assert.Equal("ms-sample MCP", mcp.Info.Title);
+    }
+
+    [Fact]
+    public async Task GetDocument_Security_IsBearerJwt()
+    {
+        var document = await Document();
+        var scheme = document.Components.SecuritySchemes[CoreDocumentTransformer.SecurityScheme];
+
+        Assert.Equal(SecuritySchemeType.Http, scheme.Type);
+        Assert.Equal("bearer", scheme.Scheme);
+        Assert.Equal("JWT", scheme.BearerFormat);
+        Assert.Single(document.Security!);
+    }
+
+    [Fact]
+    public async Task GetDocument_MinorUnits_ConventionAndExceptions()
+    {
+        var schemas = (await Document()).Components.Schemas;
+        var summary = schemas[nameof(SampleSummaryDto)].Properties;
+        var amount = schemas[nameof(SampleAmountDto)].Properties;
+
+        // Every long is money in cents (rule 74), the nullable one too.
+        AssertMinor(summary["totalDue"]);
+        AssertMinor(summary["accruedInterest"]);
+
+        // int: a counter. [NotMoney]: out even if it is a long.
+        Assert.False(HasMinor(summary["units"]));
+        Assert.False(HasMinor(summary["sizeInBytes"]));
+
+        // Without currency it is money too; the [NotMoney] one is not.
+        AssertMinor(amount["amount"]);
+        Assert.False(HasMinor(amount["consecutive"]));
+
+        // The size of the File of ValueObjects is not money either.
+        Assert.False(HasMinor(schemas["File"].Properties["size"]));
+
+        // The total of the pagination of the SDK carries [NotMoney].
+        Assert.False(HasMinor(schemas["SampleDtoPagination"].Properties["totalCount"]));
+
+        // Money already had its description: it gets the mark and does not repeat the text.
+        var money = schemas[nameof(Money)].Properties["amount"];
+
+        Assert.True(HasMinor(money));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(money.Description, "minor unit"));
+    }
+
+    [Fact]
+    public async Task GetDocument_ResponseWithMoney_SaysItInTheDescription()
+    {
+        var paths = (await Document(OpenApiDocuments.Mcp)).Paths;
+        var notice = MoneyResponseDocumentTransformer.Notice;
+
+        // The MCP gateway only gives the agent the description and the input: the unit goes in the description.
+        Assert.Contains(notice, paths["/api/Sample/summary"].Operations[HttpMethod.Get].Description, StringComparison.Ordinal);
+
+        // Through a reference and a generic: SampleDto carries Money.
+        Assert.Contains(notice, paths["/api/Sample/page"].Operations[HttpMethod.Get].Description, StringComparison.Ordinal);
+
+        // With a summary the gateway uses the summary and not the description: the notice goes there too, once.
+        var summary = paths["/api/Sample/summary"].Operations[HttpMethod.Get].Summary;
+
+        Assert.StartsWith("Returns the portfolio summary.", summary, StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(summary, System.Text.RegularExpressions.Regex.Escape(notice)));
+
+        // Without a summary none is invented.
+        Assert.True(string.IsNullOrEmpty(paths["/api/Sample/page"].Operations[HttpMethod.Get].Summary));
+
+        // Without amounts in the response, or without a response: nothing.
+        Assert.DoesNotContain(notice, paths["/api/Sample/spot"].Operations[HttpMethod.Get].Description ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain(notice, paths["/api/Sample"].Operations[HttpMethod.Post].Description ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetDocument_McpDocument_HasNoBooleanExclusiveBounds()
+    {
+        // The same application, as in the microservice: the MCP document cannot alter the main one.
+        await using var app = await Start(withSdk: true);
+        var client = app.GetTestClient();
+
+        var mcpJson = await client.GetStringAsync("/openapi/mcp.json");
+        var normalJson = await client.GetStringAsync("/openapi/v1.json");
+
+        // JSON Schema 2020-12 (what the MCP clients validate) does not accept exclusiveMinimum: true.
+        Assert.DoesNotContain("\"exclusiveMinimum\"", mcpJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"exclusiveMaximum\"", mcpJson, StringComparison.Ordinal);
+
+        var mcpDto = JsonNode.Parse(mcpJson)!["components"]!["schemas"]![nameof(CreateSampleDto)]!["properties"]!;
+
+        // Integer: the exclusive bound becomes the exact inclusive one.
+        Assert.Equal(1, mcpDto["floors"]!["minimum"]!.GetValue<decimal>());
+        Assert.Equal(99, mcpDto["floors"]!["maximum"]!.GetValue<decimal>());
+
+        // Decimal: the inclusive bound and the strict condition in the description.
+        Assert.Equal(0, mcpDto["rate"]!["minimum"]!.GetValue<decimal>());
+        Assert.Contains("Must be greater than 0.", mcpDto["rate"]!["description"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        // The inclusive bounds do not change.
+        Assert.Equal(1, mcpDto["seats"]!["minimum"]!.GetValue<decimal>());
+        Assert.Equal(500, mcpDto["seats"]!["maximum"]!.GetValue<decimal>());
+
+        // The main document keeps the JSON Schema 2020-12 bounds.
+        var normalDto = JsonNode.Parse(normalJson)!["components"]!["schemas"]![nameof(CreateSampleDto)]!["properties"]!;
+
+        Assert.Equal(0, normalDto["floors"]!["exclusiveMinimum"]!.GetValue<decimal>());
+        Assert.Equal(100, normalDto["floors"]!["exclusiveMaximum"]!.GetValue<decimal>());
+        Assert.Equal(0, normalDto["rate"]!["exclusiveMinimum"]!.GetValue<decimal>());
+    }
+
+    [Fact]
+    public async Task GetDocument_XmlComments_ReachTheOperations()
+    {
+        var create = (await Document()).Paths["/api/Sample"].Operations[HttpMethod.Post];
+
+        Assert.Equal("Creates a sample.", create.Summary);
+        Assert.Equal("The `code` is unique.", create.Description);
+        Assert.Equal("The sample to create.", create.RequestBody.Description);
+        Assert.Equal("The sample was created.", create.Responses["204"].Description);
+    }
+
+    private static bool HasMinor(IOpenApiSchema property) => property.Extensions?.ContainsKey(MinorUnitsSchemaTransformer.Extension) == true;
+
+    private static void AssertMinor(IOpenApiSchema property)
+    {
+        var mark = Assert.IsType<JsonNodeExtension>(property.Extensions[MinorUnitsSchemaTransformer.Extension]);
+
+        Assert.Equal("minor", mark.Node.GetValue<string>());
+        Assert.Contains("minor unit", property.Description, StringComparison.Ordinal);
+    }
+
+    private static void AssertString(IOpenApiSchema schema, string format, string example)
+    {
+        Assert.True(schema.Has(JsonSchemaType.String));
+        Assert.False(schema.Has(JsonSchemaType.Object));
+        Assert.Equal(format, schema.Format);
+        Assert.Equal(example, Assert.Single(schema.Examples!).GetValue<string>());
+        Assert.True(schema.Properties is null || schema.Properties.Count == 0);
+        Assert.IsNotType<OpenApiSchemaReference>(schema);
+    }
+
+    private static Task<OpenApiDocument> Document(string name = OpenApiDocuments.Main, params Type[] extraControllers) =>
+        Build(withSdk: true, extraControllers).GetRequiredKeyedService<IOpenApiDocumentProvider>(name).GetOpenApiDocumentAsync();
+
+    private static async Task<JsonNode> Json(string name)
+    {
+        await using var app = await Start(withSdk: true);
+
+        return JsonNode.Parse(await app.GetTestClient().GetStringAsync($"/openapi/{name}.json"));
+    }
+
+    /// <summary>
+    /// A REST like the ones of the microservices, started on a test server with <c>UseCoreOpenApi</c>.
+    /// </summary>
+    private static async Task<WebApplication> Start(bool withSdk)
+    {
+        var app = Create(withSdk);
+
+        if (withSdk)
+            app.UseCoreOpenApi();
+
+        await app.StartAsync();
+
+        return app;
+    }
+
+    /// <summary>
+    /// The services of a REST like the ones of the microservices: controllers with Newtonsoft and NodaTime, and the
+    /// OpenAPI documents of the SDK or the default one.
+    /// </summary>
+    private static IServiceProvider Build(bool withSdk, params Type[] extraControllers) => Create(withSdk, extraControllers).Services;
+
+    private static WebApplication Create(bool withSdk, params Type[] extraControllers)
+    {
+        var builder = WebApplication.CreateBuilder();
+
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(Settings);
+
+        builder.Services
+            .AddControllers()
+            .AddApplicationPart(typeof(SampleController).Assembly)
+            .ConfigureApplicationPartManager(manager =>
+            {
+                // Only the sample controller: the project has others that are not part of this contract.
+                foreach (var provider in manager.FeatureProviders.OfType<ControllerFeatureProvider>().ToList())
+                    manager.FeatureProviders.Remove(provider);
+
+                manager.FeatureProviders.Add(new SampleControllerFeatureProvider([typeof(SampleController), .. extraControllers]));
+            })
+            .AddNewtonsoftJson(options => options.SerializerSettings.ConfigureForNodaTime(DateTimeZoneProviders.Tzdb));
+
+        builder.Services.AddFluentValidation<SampleController>();
+        builder.Services.Configure<CodeDesignPlus.Net.Core.Abstractions.Options.CoreOptions>(builder.Configuration.GetSection("Core"));
+
+        if (withSdk)
+            builder.Services.AddCoreOpenApi<SampleController>(builder.Configuration);
+        else
+            builder.Services.AddOpenApi(OpenApiDocuments.Main);
+
+        var app = builder.Build();
+
+        app.MapControllers();
+
+        return app;
+    }
+
+    private sealed class SampleControllerFeatureProvider(Type[] controllers) : ControllerFeatureProvider
+    {
+        protected override bool IsController(TypeInfo typeInfo) => controllers.Contains(typeInfo.AsType());
+    }
+}
+
+file static class SchemaTypeExtensions
+{
+    public static bool Has(this IOpenApiSchema schema, JsonSchemaType type) => schema?.Type is { } value && (value & type) == type;
+}

@@ -1,11 +1,11 @@
-using MediatR;
+using Mediator;
 
 namespace CodeDesignPlus.Net.Microservice.Commons.Test.Helpers.Application.Queries;
 
-public class ProductQueryHandler : IRequestHandler<ProductRequest, ProductResponse>
+public class ProductQueryHandler : IQueryHandler<ProductRequest, ProductResponse>
 {
-    public Task<ProductResponse> Handle(ProductRequest request, CancellationToken cancellationToken)
+    public ValueTask<ProductResponse> Handle(ProductRequest query, CancellationToken cancellationToken)
     {
-        return Task.FromResult(new ProductResponse());
+        return ValueTask.FromResult(new ProductResponse());
     }
 }
