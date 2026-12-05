@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <ProjectGuid>{F7A1B2C3-AI01-4000-A001-000000000001}</ProjectGuid>
+    <ProjectGuid>{99DD4D0F-DBA1-42A2-8BBB-9566A49A10E7}</ProjectGuid>
     <PublishAot>false</PublishAot>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
