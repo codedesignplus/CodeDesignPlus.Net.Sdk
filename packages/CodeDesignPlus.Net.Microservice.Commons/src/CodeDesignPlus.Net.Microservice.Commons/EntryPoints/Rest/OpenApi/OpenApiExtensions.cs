@@ -28,15 +28,18 @@ public static class OpenApiExtensions
     /// </summary>
     /// <typeparam name="TProgram">A type of the entry assembly (the Rest project), whose XML documentation describes the operations.</typeparam>
     /// <param name="services">The service container.</param>
-    /// <param name="configuration">The configuration, with the <see cref="CoreOptions"/> section.</param>
+    /// <param name="configuration">The configuration, with the <see cref="CoreOptions"/> section and, optional, the
+    /// <see cref="ApiReferenceOptions"/> one.</param>
     /// <returns>The service container.</returns>
     /// <remarks>
     /// The documents keep the shape the clients and the MCP gateway already read: the schema ids of Swashbuckle
     /// (<see cref="SchemaIdSelector"/>), the <c>operationId</c> <c>Controller_Action</c>, the amounts in cents marked,
     /// the FluentValidation rules, the <c>X-Tenant</c> header and the Bearer authentication. The entry project must
-    /// generate its XML documentation (<c>GenerateDocumentationFile</c>).
+    /// generate its XML documentation (<c>GenerateDocumentationFile</c>), and so the Application project, where the DTOs
+    /// are.
     /// </remarks>
-    /// <exception cref="CoreException">The <see cref="CoreOptions"/> section is missing.</exception>
+    /// <exception cref="CoreException">The <see cref="CoreOptions"/> section is missing, or the
+    /// <see cref="ApiReferenceOptions"/> one is incomplete.</exception>
     public static IServiceCollection AddCoreOpenApi<TProgram>(this IServiceCollection services, IConfiguration configuration) where TProgram : class
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -48,6 +51,11 @@ public static class OpenApiExtensions
             throw new CoreException($"The section {CoreOptions.Section} is required.");
 
         var coreOptions = section.Get<CoreOptions>();
+        var reference = configuration.GetSection(ApiReferenceOptions.Section).Get<ApiReferenceOptions>() ?? new ApiReferenceOptions();
+
+        reference.Validate();
+
+        services.TryAddSingleton(reference);
 
         services.TryAddSingleton<NewtonsoftContract>();
         services.TryAddSingleton<SchemaIdSelector>();
@@ -56,7 +64,7 @@ public static class OpenApiExtensions
 
         foreach (var name in new[] { OpenApiDocuments.Main, OpenApiDocuments.Mcp })
         {
-            services.AddOpenApi(name, options => Configure(options, name, coreOptions));
+            services.AddOpenApi(name, options => Configure(options, name, coreOptions, reference));
 
             // The schema ids need the application services (the operations of the controllers), so they are set here
             // and not in the lambda of AddOpenApi.
@@ -69,34 +77,68 @@ public static class OpenApiExtensions
 
     /// <summary>
     /// Serves the OpenAPI documents at <c>/openapi/{name}.json</c> and Scalar at <see cref="ScalarPath"/>, with the Bearer
-    /// authentication ready to use.
+    /// authentication ready to use and, when <see cref="ApiReferenceOptions.OAuth"/> is enabled, the sign-in with the
+    /// identity provider.
     /// </summary>
     /// <param name="app">The application.</param>
     /// <returns>The application.</returns>
     /// <remarks>
     /// Both paths are anonymous: the ingress closes them to the outside (<c>/svc/{*}/openapi/{**}</c> and
     /// <c>/svc/{*}/scalar/{**}</c>), and inside the cluster the MCP gateway reads <c>ms-xxx-rest:5000/openapi/mcp.json</c>.
+    /// <para>
+    /// Scalar goes without what is not of the API: the developer toolbar (with its offers of Scalar), the AI chat, its
+    /// MCP server and its telemetry.
+    /// </para>
     /// </remarks>
     public static IEndpointRouteBuilder UseCoreOpenApi(this IEndpointRouteBuilder app)
     {
         ArgumentNullException.ThrowIfNull(app);
 
         var options = app.ServiceProvider.GetRequiredService<IOptions<CoreOptions>>().Value;
+        var reference = app.ServiceProvider.GetService<ApiReferenceOptions>() ?? new ApiReferenceOptions();
 
         app.MapOpenApi().AllowAnonymous();
 
-        app.MapScalarApiReference(ScalarPath, scalar => scalar
-            .WithTitle(options.AppName)
-            .AddDocument(OpenApiDocuments.Main, $"{options.AppName} {options.Version}", isDefault: true)
-            .AddDocument(OpenApiDocuments.Mcp, $"{options.AppName} MCP")
-            .AddPreferredSecuritySchemes(CoreDocumentTransformer.SecurityScheme)
-            .AddHttpAuthentication(CoreDocumentTransformer.SecurityScheme, _ => { }))
-            .AllowAnonymous();
+        app.MapScalarApiReference(ScalarPath, scalar => ConfigureScalar(scalar, options, reference)).AllowAnonymous();
 
         return app;
     }
 
-    private static void Configure(OpenApiOptions options, string name, CoreOptions coreOptions)
+    private static void ConfigureScalar(ScalarOptions scalar, CoreOptions options, ApiReferenceOptions reference)
+    {
+        scalar
+            .WithTitle(options.AppName)
+            .AddDocument(OpenApiDocuments.Main, $"{options.AppName} {options.Version}", isDefault: true)
+            .AddDocument(OpenApiDocuments.Mcp, $"{options.AppName} MCP")
+            .WithTheme(Enum.Parse<ScalarTheme>(reference.Theme, ignoreCase: true))
+            .HideDeveloperTools()
+            .WithDotNetFlag(false)
+            .DisableAgent()
+            .DisableMcp()
+            .DisableTelemetry()
+            .AddHttpAuthentication(CoreDocumentTransformer.SecurityScheme, _ => { });
+
+        if (!string.IsNullOrWhiteSpace(reference.Favicon))
+            scalar.WithFavicon(reference.Favicon);
+
+        if (!reference.OAuth.Enable)
+        {
+            scalar.AddPreferredSecuritySchemes(CoreDocumentTransformer.SecurityScheme);
+
+            return;
+        }
+
+        scalar
+            .AddPreferredSecuritySchemes(CoreDocumentTransformer.OAuthScheme)
+            .AddAuthorizationCodeFlow(CoreDocumentTransformer.OAuthScheme, flow =>
+            {
+                flow.ClientId = reference.OAuth.ClientId;
+                flow.Pkce = Pkce.Sha256;
+                flow.SelectedScopes = [.. reference.OAuth.Scopes.Select(x => x.Name)];
+            });
+    }
+
+    private static void Configure(OpenApiOptions options, string name, CoreOptions coreOptions, ApiReferenceOptions reference)
     {
         // agentgateway does not load OpenAPI 3.1 (issue #119); the main document stays in 3.1, the default.
         if (name == OpenApiDocuments.Mcp)
@@ -107,6 +149,10 @@ public static class OpenApiExtensions
         options.AddOperationTransformer<OperationIdTransformer>();
         options.AddOperationTransformer<XmlCommentsOperationTransformer>();
         options.AddOperationTransformer<TenantHeaderOperationTransformer>();
+        options.AddOperationTransformer<CriteriaOperationTransformer>();
+        options.AddOperationTransformer<RequestBodyMediaTypeTransformer>();
+        options.AddOperationTransformer(new SecurityOperationTransformer(reference));
+        options.AddOperationTransformer<ErrorResponsesTransformer>();
 
         // In this order: the description of the type first, so the legend of an enum and the money sentences go after
         // it; Money before MinorUnits, so an amount of Money does not get the sentence twice.
@@ -118,7 +164,8 @@ public static class OpenApiExtensions
         options.AddSchemaTransformer<MinorUnitsSchemaTransformer>();
         options.AddSchemaTransformer<FluentValidationSchemaTransformer>();
 
-        options.AddDocumentTransformer(new CoreDocumentTransformer(coreOptions));
+        options.AddDocumentTransformer(new CoreDocumentTransformer(coreOptions, reference));
+        options.AddDocumentTransformer<ErrorResponsesTransformer>();
         options.AddDocumentTransformer<MoneyResponseDocumentTransformer>();
     }
 
