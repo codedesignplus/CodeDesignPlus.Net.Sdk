@@ -171,8 +171,9 @@ public class OutboxDispatcherBackgroundServiceTest
         // Arrange
         var dispatcher = new OutboxDispatcherBackgroundService(new OutboxSignal(), Microsoft.Extensions.Options.Options.Create(this.options), this.logger, null, this.transportMock.Object);
 
-        // Act
+        // Act: since .NET 10 ExecuteAsync runs on its own task, so wait for it before stopping.
         await dispatcher.StartAsync(CancellationToken.None);
+        await dispatcher.ExecuteTask!;
         await dispatcher.StopAsync(CancellationToken.None);
 
         // Assert

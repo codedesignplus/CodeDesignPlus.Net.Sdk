@@ -105,7 +105,7 @@ public class ServiceCollectionExtensionsTest
 
         // Assert
         Assert.NotEmpty(serviceCollection);
-        Assert.Equal(24, serviceCollection.Count);
+        Assert.Equal(27, serviceCollection.Count);
     }
 
     [Fact]
@@ -194,6 +194,6 @@ public class ServiceCollectionExtensionsTest
         Assert.NotEmpty(serviceCollection);
         // 55: cada AddProcessor registra un servicio, y la traza lleva dos (el filtro de ruido y el
         // del tenant).
-        Assert.Equal(56, serviceCollection.Count);
+        Assert.Equal(62, serviceCollection.Count);
     }
 }
