@@ -26,7 +26,7 @@
     "@codedesignplus/netcore": "^1.0.3-rc.0",
     "@nrwl/workspace": "^16.10.0",
     "@nx/js": "16.10.0",
-    "nx": "16.10.0",
+    "nx": "22.7.10",
     "nx-cloud": "latest",
     "which": "^5.0.0"
   }
