@@ -38,8 +38,8 @@ public static class ServiceCollectionExtensions
         {
             x.EnableDiagnostic = options.EnableDiagnostic;
             x.RegisterAutomaticHandlers = options.RegisterAutomaticHandlers;
-            x.SecondsWaitQueue = options.SecondsWaitQueue;
-            x.UseQueue = options.UseQueue;
+            x.PublishTimeoutSeconds = options.PublishTimeoutSeconds;
+            x.Outbox = options.Outbox;
         });
         services.TryAddSingleton<IMessage, RabbitPubSubService>();
         services.TryAddSingleton<IRabbitPubSub, RabbitPubSubService>();
@@ -56,9 +56,6 @@ public static class ServiceCollectionExtensions
         });
         services.TryAddSingleton<IChannelProvider, ChannelProvider>();
 
-        if (options.DeclareExchangesInitially)
-            services.AddHostedService<DeclareExchangeBackgroundService<TAssembly>>();
-
         if (options.RegisterHealthCheck)
         {
             services.AddHealthChecks()
@@ -71,7 +68,8 @@ public static class ServiceCollectionExtensions
                     },
                     name: "RabbitMQ",
                     tags: ["ready"]
-                );
+                )
+                .AddCheck<SubscriptionReadinessHealthCheck>("RabbitMQ-Consumers", tags: ["ready"]);
         }
 
         return services;

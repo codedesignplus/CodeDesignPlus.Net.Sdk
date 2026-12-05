@@ -2,6 +2,7 @@
 using CodeDesignPlus.Net.Core.Extensions;
 using CodeDesignPlus.Net.Observability.Abstractions.Options;
 using CodeDesignPlus.Net.Observability.Exceptions;
+using CodeDesignPlus.Net.Observability.Processors;
 using Confluent.Kafka.Extensions.OpenTelemetry;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -133,7 +134,11 @@ public static class ServiceCollectionExtensions
             tracing.AddTraceCodeDesignPlusSdkInstrumentation(observabilityOptions.Trace.CodeDesignPlusSdk);
             tracing.AddTraceRedisInstrumentation(observabilityOptions.Trace.Redis);
             tracing.AddTraceKafkaInstrumentation(observabilityOptions.Trace.Kafka);
-            tracing.AddTraceRabbitMQInstrumentation(observabilityOptions.Trace.RabbitMQ);
+
+            // Antes del exportador a proposito: los processors corren en orden de registro, asi que
+            // registrarlos despues significaria exportar el span antes de haberlo etiquetado o descartado.
+            tracing.AddProcessor(new TelemetryNoiseFilterProcessor());
+            tracing.AddProcessor(new TenantEnrichmentProcessor());
 
             tracing.AddOtlpExporter(x =>
             {
@@ -225,16 +230,5 @@ public static class ServiceCollectionExtensions
     {
         if (enable)
             tracing.AddConfluentKafkaInstrumentation();
-    }
-
-    /// <summary>
-    /// Adds RabbitMQ instrumentation for tracing.
-    /// </summary>
-    /// <param name="tracing">The tracing builder.</param>
-    /// <param name="enable">Indicates whether to enable the instrumentation.</param>
-    private static void AddTraceRabbitMQInstrumentation(this TracerProviderBuilder tracing, bool enable)
-    {
-        if (enable)
-            tracing.AddRabbitMQInstrumentation();
     }
 }

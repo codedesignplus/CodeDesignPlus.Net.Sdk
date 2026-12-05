@@ -1,4 +1,5 @@
-﻿using CodeDesignPlus.Net.Exceptions;
+﻿using CodeDesignPlus.Net.Core.Abstractions.Attributes;
+using CodeDesignPlus.Net.Exceptions;
 using RabbitMQ.Client.Exceptions;
 
 namespace CodeDesignPlus.Net.RabbitMQ.Services;
@@ -8,12 +9,29 @@ namespace CodeDesignPlus.Net.RabbitMQ.Services;
 /// </summary>
 public class RabbitPubSubService : IRabbitPubSub
 {
+    /// <summary>
+    /// Queue argument that tells the broker how many deliveries of a message it tolerates before dead-lettering it.
+    /// </summary>
+    internal const string HeaderDeliveryLimit = "x-delivery-limit";
+
+    /// <summary>
+    /// Queue argument that selects the queue implementation (classic or quorum).
+    /// </summary>
+    internal const string HeaderQueueType = "x-queue-type";
+
+    /// <summary>
+    /// Message header published by quorum queues with the number of previous deliveries.
+    /// </summary>
+    internal const string HeaderDeliveryCount = "x-delivery-count";
+
     private readonly ILogger<RabbitPubSubService> logger;
     private readonly IServiceProvider serviceProvider;
     private readonly IDomainEventResolver domainEventResolverService;
     private readonly CoreOptions coreOptions;
+    private readonly RabbitMQOptions rabbitMQOptions;
     private readonly IChannelProvider channelProvider;
     private readonly Dictionary<string, object> argumentsQueue;
+    private readonly IActivityService activityService;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RabbitPubSubService"/> class.
@@ -24,7 +42,8 @@ public class RabbitPubSubService : IRabbitPubSub
     /// <param name="channelProvider">The channel provider.</param>
     /// <param name="coreOptions">The core options.</param>
     /// <param name="rabbitMQOptions">The RabbitMQ options.</param>
-    public RabbitPubSubService(ILogger<RabbitPubSubService> logger, IServiceProvider serviceProvider, IDomainEventResolver domainEventResolverService, IChannelProvider channelProvider, IOptions<CoreOptions> coreOptions, IOptions<RabbitMQOptions> rabbitMQOptions)
+    /// <param name="activityService">The activity service for distributed tracing (optional).</param>
+    public RabbitPubSubService(ILogger<RabbitPubSubService> logger, IServiceProvider serviceProvider, IDomainEventResolver domainEventResolverService, IChannelProvider channelProvider, IOptions<CoreOptions> coreOptions, IOptions<RabbitMQOptions> rabbitMQOptions, IActivityService activityService = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(serviceProvider);
@@ -38,8 +57,17 @@ public class RabbitPubSubService : IRabbitPubSub
         this.domainEventResolverService = domainEventResolverService;
         this.coreOptions = coreOptions.Value;
         this.channelProvider = channelProvider;
+        this.activityService = activityService;
+        this.rabbitMQOptions = rabbitMQOptions.Value;
 
-        this.argumentsQueue = rabbitMQOptions.Value.QueueArguments.GetArguments();
+        this.argumentsQueue = this.rabbitMQOptions.QueueArguments.GetArguments();
+
+        // El tope de reintentos del consumidor no basta: si el proceso muere antes de decidir, o si la cabecera de
+        // entregas no llega, el mensaje vuelve a la cola sin que nadie lleve la cuenta. El limite de la cola es lo
+        // que corta el bucle. Se pone una entrega por encima de MaxRetry para que decida primero el consumidor,
+        // que es quien sabe distinguir un error de negocio, y el broker quede solo como red de seguridad.
+        if (this.rabbitMQOptions.QueueArguments.IsQuorum && !this.argumentsQueue.ContainsKey(HeaderDeliveryLimit))
+            this.argumentsQueue[HeaderDeliveryLimit] = this.rabbitMQOptions.MaxRetry + 1;
 
         this.logger.LogInformation("RabbitPubSubService initialized.");
     }
@@ -84,12 +112,27 @@ public class RabbitPubSubService : IRabbitPubSub
 
         var exchangeName = await this.channelProvider.ExchangeDeclareAsync(@event.GetType(), cancellationToken);
 
+        var activity = this.activityService?.StartActivity($"publish {exchangeName}", ActivityKind.Producer);
+
+        this.activityService?.Inject(activity, @event);
+
+        activity?.AddTag("messaging.system", "rabbitmq");
+        activity?.AddTag("messaging.operation.type", "publish");
+        activity?.AddTag("messaging.destination.name", exchangeName);
+        activity?.AddTag("event.type", @event.GetType().Name);
+        activity?.AddTag("event.id", @event.EventId.ToString());
+        activity?.AddTag("event.aggregate_id", @event.AggregateId.ToString());
+
         var message = JsonSerializer.Serialize(@event);
 
         var body = Encoding.UTF8.GetBytes(message);
 
+        var headers = new Dictionary<string, object>();
+        this.activityService?.InjectToHeaders(activity, headers);
+
         var properties = new BasicProperties
         {
+            Headers = headers,
             Persistent = true,
             AppId = coreOptions.AppName,
             Type = @event.GetType().Name,
@@ -109,7 +152,10 @@ public class RabbitPubSubService : IRabbitPubSub
             cancellationToken: cancellationToken
         );
 
-        this.logger.LogInformation("Event {TEvent} published ", @event.GetType().Name);
+        activity?.SetStatus(ActivityStatusCode.Ok);
+        activity?.Stop();
+
+        this.logger.LogInformation("Event {TEvent} published", @event.GetType().Name);
     }
 
     /// <summary>
@@ -122,7 +168,9 @@ public class RabbitPubSubService : IRabbitPubSub
     public async Task SubscribeAsync<TEvent, TEventHandler>(CancellationToken cancellationToken)
         where TEvent : IDomainEvent
         where TEventHandler : IEventHandler<TEvent>
-    {
+    {        
+        await this.channelProvider.ExchangeDeclareAsync(typeof(TEvent), cancellationToken);
+
         var channel = await this.channelProvider.GetChannelConsumerAsync<TEvent, TEventHandler>(cancellationToken);
 
         var queueNameAttribute = typeof(TEventHandler).GetCustomAttribute<QueueNameAttribute>();
@@ -157,7 +205,9 @@ public class RabbitPubSubService : IRabbitPubSub
     where TEvent : IDomainEvent
     where TEventHandler : IEventHandler<TEvent>
     {
-         try
+        Activity activity = null;
+
+        try
         {
             this.logger.LogDebug("Processing event: {TEvent}.", typeof(TEvent).Name);
 
@@ -171,22 +221,110 @@ public class RabbitPubSubService : IRabbitPubSub
 
             var @event = JsonSerializer.Deserialize<TEvent>(message);
 
+            var parentContext = this.activityService?.Extract(@event);
+
+            if (parentContext?.ActivityContext == default && eventArguments.BasicProperties.Headers != null)
+                parentContext = this.activityService?.ExtractFromHeaders(eventArguments.BasicProperties.Headers);
+
+            activity = this.activityService?.StartActivity($"consume {typeof(TEvent).Name}", ActivityKind.Consumer, parentContext);
+
+            activity?.AddTag("messaging.system", "rabbitmq");
+            activity?.AddTag("messaging.operation.type", "process");
+            activity?.AddTag("event.type", typeof(TEvent).Name);
+            activity?.AddTag("event.id", @event.EventId.ToString());
+            activity?.AddTag("event.aggregate_id", @event.AggregateId.ToString());
+
             context.SetCurrentDomainEvent(@event);
+
+            await scope.ServiceProvider.InitializeEventScopeAsync(@event, cancellationToken).ConfigureAwait(false);
 
             var eventHandler = scope.ServiceProvider.GetRequiredService<TEventHandler>();
 
             await eventHandler.HandleAsync(@event, cancellationToken).ConfigureAwait(false);
 
             await channel.BasicAckAsync(deliveryTag: eventArguments.DeliveryTag, multiple: false, cancellationToken: cancellationToken);
-        }
-        catch (CodeDesignPlusException ex)
-        {
-            this.logger.LogWarning(ex, "Warning processing event: {TEvent} | {Message}.", typeof(TEvent).Name, ex.Message);
+
+            activity?.SetStatus(ActivityStatusCode.Ok);
         }
         catch (Exception ex)
         {
-            this.logger.LogError(ex, "Error processing event: {TEvent} | {Message}.", typeof(TEvent).Name, ex.Message);
+            var isBusinessError = ex is CodeDesignPlusException;
+
+            if (isBusinessError)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                this.logger.LogWarning(ex, "Business error processing event: {TEvent} | {Message}. Sending to DLQ.", typeof(TEvent).Name, ex.Message);
+            }
+            else
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                this.logger.LogError(ex, "Infrastructure error processing event: {TEvent} | {Message}.", typeof(TEvent).Name, ex.Message);
+            }
+
+            var retryCount = GetDeliveryCount(eventArguments.BasicProperties);
+            var maxRetries = this.rabbitMQOptions.MaxRetry;
+
+            if (isBusinessError || retryCount >= maxRetries)
+            {
+                this.logger.LogError(
+                    "Event {TEvent} sent to DLQ. Reason: {Reason}. Delivery count: {RetryCount}/{MaxRetries}.",
+                    typeof(TEvent).Name,
+                    isBusinessError ? "Business error (non-retryable)" : "Max retries exceeded",
+                    retryCount,
+                    maxRetries
+                );
+
+                await channel.BasicNackAsync(deliveryTag: eventArguments.DeliveryTag, multiple: false, requeue: false, cancellationToken: cancellationToken);
+            }
+            else
+            {
+                this.logger.LogWarning(
+                    "Event {TEvent} will be requeued. Delivery count: {RetryCount}/{MaxRetries}.",
+                    typeof(TEvent).Name,
+                    retryCount + 1,
+                    maxRetries
+                );
+
+                await channel.BasicNackAsync(deliveryTag: eventArguments.DeliveryTag, multiple: false, requeue: true, cancellationToken: cancellationToken);
+            }
         }
+        finally
+        {
+            activity?.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Gets the delivery count from the message properties.
+    /// Uses x-delivery-count (quorum queues) or falls back to 0.
+    /// </summary>
+    /// <remarks>
+    /// La cabecera solo la publican las colas quorum, y solo a partir de la segunda entrega. Devolver 0 cuando no
+    /// esta significa "primera entrega", no "no reintentar mas": quien impide el bucle es x-delivery-limit en la cola.
+    /// </remarks>
+    private static int GetDeliveryCount(IReadOnlyBasicProperties properties)
+    {
+        if (properties.Headers is null)
+            return 0;
+
+        if (properties.Headers.TryGetValue(HeaderDeliveryCount, out var value))
+        {
+            // El cliente AMQP entrega el entero con el ancho que quepa, no siempre como int: leer solo int y long
+            // dejaba la cuenta en 0 y el tope inalcanzable.
+            return value switch
+            {
+                int intVal => intVal,
+                long longVal => (int)longVal,
+                uint uintVal => (int)uintVal,
+                ushort ushortVal => ushortVal,
+                short shortVal => shortVal,
+                byte byteVal => byteVal,
+                sbyte sbyteVal => sbyteVal,
+                _ => 0
+            };
+        }
+
+        return 0;
     }
 
     /// <summary>
@@ -212,13 +350,20 @@ public class RabbitPubSubService : IRabbitPubSub
     /// <param name="channel">The RabbitMQ channel.</param>
     /// <param name="queue">The queue name.</param>
     /// <param name="exchangeName">The exchange name.</param>
-    private static async Task ConfigQueueDlxAsync(IChannel channel, string queue, string exchangeName)
+    private async Task ConfigQueueDlxAsync(IChannel channel, string queue, string exchangeName)
     {
         exchangeName = GetExchangeNameDlx(exchangeName);
         queue = GetQueueNameDlx(queue);
 
+        // La DLQ hereda el tipo de cola (si no, quedaria clasica y viviendo en un solo nodo) pero nada mas: ni TTL,
+        // que borraria los mensajes muertos antes de que nadie los mire, ni limite de entregas ni DLX propia.
+        var arguments = new Dictionary<string, object>();
+
+        if (this.argumentsQueue.TryGetValue(HeaderQueueType, out var queueType))
+            arguments.Add(HeaderQueueType, queueType);
+
         await channel.ExchangeDeclareAsync(exchange: exchangeName, type: ExchangeType.Fanout, durable: true);
-        await channel.QueueDeclareAsync(queue: queue, durable: true, exclusive: false, autoDelete: false, arguments: null);
+        await channel.QueueDeclareAsync(queue: queue, durable: true, exclusive: false, autoDelete: false, arguments: arguments);
         await channel.QueueBindAsync(queue: queue, exchange: exchangeName, routingKey: string.Empty);
     }
 

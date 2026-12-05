@@ -87,3 +87,7 @@ vault write unit-test-rabbitmq/roles/my-app-rabbitmq-role \
     vhosts='{"/":{"write": ".*", "read": ".*", "configure": ".*"}}'
 
 vault read unit-test-rabbitmq/creds/my-app-rabbitmq-role
+
+# Marca de fin: la prueba espera este archivo para saber que toda la configuracion termino
+# (las credenciales se escriben en el paso 4, antes de los secretos, la base de datos y RabbitMQ).
+touch "/vault/config/$FILE_CREDENTIAL-ready"
