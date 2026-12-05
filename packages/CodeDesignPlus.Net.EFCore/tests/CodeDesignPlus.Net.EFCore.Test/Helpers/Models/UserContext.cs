@@ -1,4 +1,4 @@
-﻿using CodeDesignPlus.Net.Security.Abstractions;
+using CodeDesignPlus.Net.Security.Abstractions;
 using System.Security.Claims;
 
 namespace CodeDesignPlus.Net.EFCore.Test.Helpers.Models;
@@ -12,6 +12,9 @@ public class UserContext : IUserContext
     public required string Name { get; set; }
     public required string Email { get; set; }
     public string? FirstName { get; set; }
+    public string DocumentNumber { get; set; }
+    public string DocumentType { get; set; }
+    public string Phone { get; set; }
 
     public string? LastName { get; set; }
 
@@ -26,8 +29,6 @@ public class UserContext : IUserContext
     public string? State { get; set; }
 
     public string? JobTitle { get; set; }
-
-    public string[]? Emails { get; set; }
 
     public Guid Tenant { get; set; }
 
