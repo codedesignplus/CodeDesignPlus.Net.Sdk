@@ -1,3 +1,4 @@
+using CodeDesignPlus.Net.Cache.Abstractions;
 using CodeDesignPlus.Net.Exceptions;
 using CodeDesignPlus.Net.Exceptions.Guards;
 using Microsoft.Extensions.Logging;
@@ -10,10 +11,16 @@ namespace CodeDesignPlus.Net.Security.Services;
 /// Resolves the wall clock of each tenant from its snapshot in <see cref="ITenantDirectory"/>.
 /// </summary>
 /// <param name="directory">The tenant directory.</param>
+/// <param name="cacheManager">The shared cache, where the daily marks of the jobs live.</param>
 /// <param name="clock">The clock.</param>
 /// <param name="logger">The logger.</param>
-public class TenantCalendar(ITenantDirectory directory, IClock clock, ILogger<TenantCalendar> logger) : ITenantCalendar
+public class TenantCalendar(ITenantDirectory directory, ICacheManager cacheManager, IClock clock, ILogger<TenantCalendar> logger) : ITenantCalendar
 {
+    /// <summary>
+    /// How long a daily mark is kept: longer than any local day, so it outlives the day in every zone.
+    /// </summary>
+    public static readonly TimeSpan MarkExpiration = TimeSpan.FromDays(3);
+
     /// <inheritdoc/>
     public async Task<DateTimeZone> GetZoneAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
@@ -49,8 +56,9 @@ public class TenantCalendar(ITenantDirectory directory, IClock clock, ILogger<Te
         => instant.InZone(await this.GetZoneAsync(tenantId, cancellationToken)).Date;
 
     /// <inheritdoc/>
-    public async Task<Models.TenantsAtLocalHour> GetTenantsAtLocalHourAsync(int hour, CancellationToken cancellationToken = default)
+    public async Task<Models.TenantsDue> GetTenantsDueAsync(string jobId, int hour, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
         ArgumentOutOfRangeException.ThrowIfLessThan(hour, 0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(hour, 23);
 
@@ -75,10 +83,28 @@ public class TenantCalendar(ITenantDirectory directory, IClock clock, ILogger<Te
 
             var local = now.InZone(zone);
 
-            if (local.Hour == hour)
+            if (local.Hour < hour)
+                continue;
+
+            var mark = await cacheManager.GetGlobalAsync<string>(TenantCacheKeys.LocalDailyRun(jobId, tenantId, IsoDate(local.Date)));
+
+            if (string.IsNullOrEmpty(mark))
                 tenants.Add(new Models.TenantLocalNow(tenantId, local));
         }
 
-        return new Models.TenantsAtLocalHour(tenants, withoutZone);
+        return new Models.TenantsDue(tenants, withoutZone);
     }
+
+    /// <inheritdoc/>
+    public Task MarkDoneAsync(string jobId, Models.TenantLocalNow tenant, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        ArgumentNullException.ThrowIfNull(tenant);
+
+        var date = IsoDate(tenant.Today);
+
+        return cacheManager.SetGlobalAsync(TenantCacheKeys.LocalDailyRun(jobId, tenant.TenantId, date), date, MarkExpiration);
+    }
+
+    private static string IsoDate(LocalDate date) => date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 }

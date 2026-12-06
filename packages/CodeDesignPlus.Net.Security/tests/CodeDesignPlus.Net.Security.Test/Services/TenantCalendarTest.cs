@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using CodeDesignPlus.Net.Cache.Abstractions;
 using CodeDesignPlus.Net.ValueObjects.Financial;
 using CodeDesignPlus.Net.ValueObjects.Location;
 using Moq;
@@ -14,7 +15,7 @@ namespace CodeDesignPlus.Net.Security.Test.Services;
 
 /// <summary>
 /// El reloj de pared de cada copropiedad (Kappali pendings/791): un job que corre cada hora encuentra a cada copropiedad
-/// una sola vez al día, a su hora local, sea cual sea su zona.
+/// una sola vez al día, desde su hora local, sea cual sea su zona, y no la pierde si esa hora pasó con el servicio caído.
 /// </summary>
 public class TenantCalendarTest
 {
@@ -28,10 +29,18 @@ public class TenantCalendarTest
     private readonly Mock<IClock> clock = new();
     private readonly TenantCalendar calendar;
     private readonly Dictionary<Guid, M.Tenant> snapshots = [];
+    private readonly Dictionary<string, string> cache = [];
+    private const string Job = "test-daily-job";
 
     public TenantCalendarTest()
     {
-        this.calendar = new TenantCalendar(this.directory.Object, this.clock.Object, Mock.Of<ILogger<TenantCalendar>>());
+        var cacheManager = new Mock<ICacheManager>();
+        cacheManager.Setup(x => x.GetGlobalAsync<string>(It.IsAny<string>())).ReturnsAsync((string key) => this.cache.GetValueOrDefault(key)!);
+        cacheManager.Setup(x => x.SetGlobalAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<TimeSpan?>()))
+            .Callback((string key, string value, TimeSpan? _) => this.cache[key] = value)
+            .Returns(Task.CompletedTask);
+
+        this.calendar = new TenantCalendar(this.directory.Object, cacheManager.Object, this.clock.Object, Mock.Of<ILogger<TenantCalendar>>());
 
         this.Add(Bogota, "Colombia", "CO", "COL", 170, "America/Bogota", "Bogotá", "America/Bogota");
         this.Add(Tijuana, "México", "MX", "MEX", 484, "America/Mexico_City", "Tijuana", "America/Tijuana");
@@ -58,25 +67,49 @@ public class TenantCalendarTest
         this.clock.Setup(x => x.GetCurrentInstant()).Returns(Instant.FromUtc(year, month, day, hour, 0));
 
     /// <summary>
+    /// Corre el job una vez a la hora UTC dada: procesa las copropiedades vencidas y marca cada una, salvo las que
+    /// fallan.
+    /// </summary>
+    private async Task<List<M.TenantLocalNow>> RunAsync(int year, int month, int day, int utcHour, params Guid[] failing)
+    {
+        this.At(year, month, day, utcHour);
+
+        var due = await this.calendar.GetTenantsDueAsync(Job, 7);
+
+        Assert.Empty(due.WithoutZone);
+
+        foreach (var tenant in due.Tenants.Where(t => !failing.Contains(t.TenantId)))
+            await this.calendar.MarkDoneAsync(Job, tenant);
+
+        return [.. due.Tenants];
+    }
+
+    /// <summary>
+    /// Corre el día UTC anterior completo: entre las 00:00 y las 07:00 UTC en América todavía es la noche del día
+    /// anterior, y sin estas corridas esas horas lo procesarían.
+    /// </summary>
+    private async Task RunDayBeforeAsync(int month, int day)
+    {
+        var previous = new LocalDate(2026, month, day).PlusDays(-1);
+
+        for (var utcHour = 0; utcHour < 24; utcHour++)
+            await this.RunAsync(previous.Year, previous.Month, previous.Day, utcHour);
+    }
+
+    /// <summary>
     /// Veinticuatro corridas de hora en hora, en invierno y en verano (Tijuana cambia de hora; las demás no): cada
     /// copropiedad sale una sola vez, cuando son las 7:00 en su zona, y con su fecha local.
     /// </summary>
     [Theory]
     [InlineData(1, 15)]
     [InlineData(7, 15)]
-    public async Task EveryTenantIsFoundOnceADay_AtItsOwnLocalHour(int month, int day)
+    public async Task EveryTenantIsDueOnceADay_AtItsOwnLocalHour(int month, int day)
     {
+        await this.RunDayBeforeAsync(month, day);
         var found = new List<(M.TenantLocalNow Tenant, int UtcHour)>();
 
         for (var utcHour = 0; utcHour < 24; utcHour++)
-        {
-            this.At(2026, month, day, utcHour);
-
-            var result = await this.calendar.GetTenantsAtLocalHourAsync(7);
-
-            Assert.Empty(result.WithoutZone);
-            found.AddRange(result.Tenants.Select(t => (t, utcHour)));
-        }
+            found.AddRange((await this.RunAsync(2026, month, day, utcHour)).Select(t => (t, utcHour)));
 
         Assert.Equal(5, found.Count);
         Assert.Equal(5, found.Select(x => x.Tenant.TenantId).Distinct().Count());
@@ -92,6 +125,49 @@ public class TenantCalendarTest
         Assert.Equal(12, UtcHourOf(Cancun));
         Assert.Equal(14, UtcHourOf(Hermosillo));
         Assert.Equal(month == 1 ? 15 : 14, UtcHourOf(Tijuana));
+    }
+
+    /// <summary>
+    /// El servicio estuvo caído de las 11:00 a las 16:00 UTC, cuando a todas les tocaba: en la primera corrida después
+    /// salen todas, ese mismo día local, y ninguna se repite.
+    /// </summary>
+    [Fact]
+    public async Task TenantsWhoseHourPassedWhileDown_AreProcessedLaterThatDay_Once()
+    {
+        await this.RunDayBeforeAsync(1, 15);
+        var found = new List<M.TenantLocalNow>();
+
+        foreach (var utcHour in Enumerable.Range(0, 24).Where(h => h < 11 || h > 16))
+            found.AddRange(await this.RunAsync(2026, 1, 15, utcHour));
+
+        Assert.Equal(5, found.Count);
+        Assert.Equal(5, found.Select(x => x.TenantId).Distinct().Count());
+        Assert.All(found, x => Assert.Equal(new LocalDate(2026, 1, 15), x.Today));
+    }
+
+    /// <summary>
+    /// Una copropiedad que falla no se marca y se reintenta en la corrida siguiente; las demás no se repiten.
+    /// </summary>
+    [Fact]
+    public async Task FailedTenant_IsRetriedNextHour_OthersAreNot()
+    {
+        var first = await this.RunAsync(2026, 1, 15, 12, Bogota);
+        var second = await this.RunAsync(2026, 1, 15, 13);
+
+        Assert.Contains(first, t => t.TenantId == Bogota);
+        Assert.Contains(second, t => t.TenantId == Bogota);
+        Assert.DoesNotContain(second, t => t.TenantId == Cancun);
+    }
+
+    /// <summary>
+    /// La constancia es por día local: al día siguiente la copropiedad vuelve a estar pendiente.
+    /// </summary>
+    [Fact]
+    public async Task NextLocalDay_TheTenantIsDueAgain()
+    {
+        Assert.Contains(await this.RunAsync(2026, 1, 15, 12), t => t.TenantId == Bogota);
+        Assert.DoesNotContain(await this.RunAsync(2026, 1, 16, 4), t => t.TenantId == Bogota);
+        Assert.Contains(await this.RunAsync(2026, 1, 16, 12), t => t.TenantId == Bogota);
     }
 
     /// <summary>
@@ -124,7 +200,7 @@ public class TenantCalendarTest
 
         this.At(2026, 1, 15, 13);
 
-        var result = await this.calendar.GetTenantsAtLocalHourAsync(7);
+        var result = await this.calendar.GetTenantsDueAsync(Job, 7);
 
         Assert.Contains(result.Tenants, t => t.TenantId == cityless);
         Assert.Equal([zoneless], result.WithoutZone);
@@ -138,6 +214,6 @@ public class TenantCalendarTest
     [InlineData(24)]
     public async Task HourOutOfRange_Throws(int hour)
     {
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => this.calendar.GetTenantsAtLocalHourAsync(hour));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => this.calendar.GetTenantsDueAsync(Job, hour));
     }
 }

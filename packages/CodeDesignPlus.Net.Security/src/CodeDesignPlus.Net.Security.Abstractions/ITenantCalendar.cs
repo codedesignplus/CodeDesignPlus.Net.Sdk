@@ -49,19 +49,32 @@ public interface ITenantCalendar
     Task<LocalDate> DateOfAsync(Guid tenantId, Instant instant, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Gets the active tenants whose local wall clock is now within the given hour. A job that must act at a local
-    /// hour (a 7 a.m. reminder, the daily due-date check) runs every hour and processes only these tenants, so each one
-    /// is processed once a day, at its own hour.
+    /// Gets the active tenants for which a once-a-day job is due: their local time has reached
+    /// <paramref name="hour"/> today and the run of <paramref name="jobId"/> has not been marked done for their local
+    /// date. A job that must act at a local hour (a 7 a.m. reminder, the daily due-date check) runs every hour, processes
+    /// these tenants and calls <see cref="MarkDoneAsync"/> for each one it finishes.
     /// </summary>
     /// <remarks>
-    /// Choose an hour from 4 to 23 for once-a-day work. In zones with daylight saving time the hours around the change
-    /// (usually 1 to 3) may not exist one day of the year or may happen twice. A tenant without a valid zone is not
-    /// skipped silently: it is returned in <see cref="Models.TenantsAtLocalHour.WithoutZone"/> so the job can fail at
-    /// the end.
+    /// "Reached", not "equal": a tenant whose hour passed while the service was down, or whose hour does not exist on
+    /// the day of a daylight saving change, is still processed later that same local day. The mark lives in the shared
+    /// cache for a few days; it saves the repeated runs, but the job must stay idempotent on its own (deterministic
+    /// identifiers, one charge per period), because a lost mark means the tenant is processed again. A tenant without a
+    /// valid zone is not skipped silently: it is returned in <see cref="Models.TenantsDue.WithoutZone"/> so the job can
+    /// fail at the end.
     /// </remarks>
-    /// <param name="hour">The local hour, from 0 to 23.</param>
+    /// <param name="jobId">The identifier of the job, the same one given to Hangfire.</param>
+    /// <param name="hour">The local hour, from 0 to 23, from which the job is due.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The tenants at that hour, with their current local time, and the tenants whose zone could not be resolved.</returns>
+    /// <returns>The due tenants, with their current local time, and the tenants whose zone could not be resolved.</returns>
     /// <exception cref="ArgumentOutOfRangeException">When <paramref name="hour"/> is not between 0 and 23.</exception>
-    Task<Models.TenantsAtLocalHour> GetTenantsAtLocalHourAsync(int hour, CancellationToken cancellationToken = default);
+    Task<Models.TenantsDue> GetTenantsDueAsync(string jobId, int hour, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Marks the run of a job as done for a tenant on its local date, so the next hourly runs of that day skip it.
+    /// Call it only after the tenant was processed without errors.
+    /// </summary>
+    /// <param name="jobId">The identifier of the job.</param>
+    /// <param name="tenant">The tenant, as returned by <see cref="GetTenantsDueAsync"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task MarkDoneAsync(string jobId, Models.TenantLocalNow tenant, CancellationToken cancellationToken = default);
 }

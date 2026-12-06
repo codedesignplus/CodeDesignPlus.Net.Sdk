@@ -14,8 +14,8 @@ public sealed record TenantLocalNow(Guid TenantId, ZonedDateTime Now)
 }
 
 /// <summary>
-/// The result of <see cref="ITenantCalendar.GetTenantsAtLocalHourAsync"/>.
+/// The result of <see cref="ITenantCalendar.GetTenantsDueAsync"/>.
 /// </summary>
-/// <param name="Tenants">The tenants whose local time is within the requested hour.</param>
+/// <param name="Tenants">The tenants for which the job is due today.</param>
 /// <param name="WithoutZone">The active tenants whose zone could not be resolved; the caller should report them.</param>
-public sealed record TenantsAtLocalHour(IReadOnlyList<TenantLocalNow> Tenants, IReadOnlyList<Guid> WithoutZone);
+public sealed record TenantsDue(IReadOnlyList<TenantLocalNow> Tenants, IReadOnlyList<Guid> WithoutZone);
