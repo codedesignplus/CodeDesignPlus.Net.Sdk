@@ -92,6 +92,66 @@ public class OpenApiContractTest
         Assert.Contains(mismatches, x => x.Type == typeof(SampleSpot) && x.Kind == ContractMismatchKind.WritableButIgnored);
     }
 
+    /// <summary>
+    /// A controller marked with <see cref="ExcludeFromMcpAttribute"/> is not in the MCP document, so its types are not
+    /// verified against it (pendings/785: ms-assistant reported MissingInSchema for every type of its controllers).
+    /// </summary>
+    [Fact]
+    public async Task Verify_ScanningTheMcpDocument_SkipsTheControllerExcludedFromMcp()
+    {
+        var services = Build(withSdk: true, typeof(ExcludedFromMcpController));
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, OpenApiDocuments.Mcp);
+
+        Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
+    }
+
+    /// <summary>
+    /// An action marked with <see cref="ExcludeFromMcpAttribute"/> is skipped in the MCP document, and a type an included
+    /// action also uses is still verified: a real difference in it is still found.
+    /// </summary>
+    [Fact]
+    public async Task Verify_ScanningTheMcpDocument_SkipsTheExcludedActionAndKeepsTheSharedTypes()
+    {
+        var services = Create(withSdk: true, [typeof(PartlyExcludedFromMcpController)], null, collection =>
+            collection.Configure<OpenApiOptions>(OpenApiDocuments.Mcp, options => options.AddSchemaTransformer((schema, context, _) =>
+            {
+                // A defect in the MCP document: the schema loses a property Newtonsoft writes.
+                if (context.JsonTypeInfo.Type == typeof(McpSharedDto))
+                    schema.Properties?.Remove("note");
+
+                return Task.CompletedTask;
+            }))).Services;
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, OpenApiDocuments.Mcp);
+
+        Assert.DoesNotContain(mismatches, x => x.Type == typeof(ExcludedActionBodyDto));
+        var mismatch = Assert.Single(mismatches);
+        Assert.Equal(typeof(McpSharedDto), mismatch.Type);
+        Assert.Equal("note", mismatch.Property);
+        Assert.Equal(ContractMismatchKind.MissingInSchema, mismatch.Kind);
+    }
+
+    /// <summary>
+    /// The main document has every operation, so the ones excluded from MCP are still verified against it.
+    /// </summary>
+    [Fact]
+    public async Task Verify_ScanningTheMainDocument_KeepsTheOperationsExcludedFromMcp()
+    {
+        var services = Create(withSdk: true, [typeof(ExcludedFromMcpController)], null, collection =>
+            collection.Configure<OpenApiOptions>(OpenApiDocuments.Main, options => options.AddSchemaTransformer((schema, context, _) =>
+            {
+                if (context.JsonTypeInfo.Type == typeof(ExcludedControllerBodyDto))
+                    schema.Properties?.Remove("text");
+
+                return Task.CompletedTask;
+            }))).Services;
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, OpenApiDocuments.Main);
+
+        Assert.Contains(mismatches, x => x.Type == typeof(ExcludedControllerBodyDto) && x.Property == "text" && x.Kind == ContractMismatchKind.MissingInSchema);
+    }
+
     [Fact]
     public async Task GetDocument_NodaTimeTypes_AreInlineStrings()
     {
@@ -798,7 +858,7 @@ public class OpenApiContractTest
 
     private static WebApplication Create(bool withSdk, params Type[] extraControllers) => Create(withSdk, extraControllers, null);
 
-    private static WebApplication Create(bool withSdk, Type[] extraControllers, IDictionary<string, string> settings)
+    private static WebApplication Create(bool withSdk, Type[] extraControllers, IDictionary<string, string> settings, Action<IServiceCollection> configure = null)
     {
         var builder = WebApplication.CreateBuilder();
 
@@ -828,6 +888,8 @@ public class OpenApiContractTest
             builder.Services.AddCoreOpenApi<SampleController>(builder.Configuration);
         else
             builder.Services.AddOpenApi(OpenApiDocuments.Main);
+
+        configure?.Invoke(builder.Services);
 
         var app = builder.Build();
 
