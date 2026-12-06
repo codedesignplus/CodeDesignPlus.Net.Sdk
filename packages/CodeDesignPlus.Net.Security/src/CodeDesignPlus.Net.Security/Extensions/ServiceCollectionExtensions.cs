@@ -1,4 +1,4 @@
-using CodeDesignPlus.Net.PubSub.Abstractions;
+﻿using CodeDesignPlus.Net.PubSub.Abstractions;
 using CodeDesignPlus.Net.PubSub.Abstractions.Snapshots;
 using CodeDesignPlus.Net.Security.Middlewares;
 using CodeDesignPlus.Net.Security.MIddlewares;
@@ -71,6 +71,9 @@ public static class ServiceCollectionExtensions
             services.TryAddScoped<ITenantDirectory, TenantDirectory>();
             services.TryAddScoped<IRoleDirectory, RoleDirectory>();
             services.TryAddScoped<ITenant, Tenant>();
+            // El reloj de pared de cada copropiedad, para los jobs que no tienen una en sesion (Kappali pendings/791).
+            services.TryAddSingleton<NodaTime.IClock>(NodaTime.SystemClock.Instance);
+            services.TryAddScoped<ITenantCalendar, TenantCalendar>();
             services.TryAddEnumerable(ServiceDescriptor.Scoped<IEventScopeInitializer, TenantEventScopeInitializer>());
             // La copia descarta la foto de una copropiedad que ya no existe en vez de mandarla a los descartados (pendings/467).
             services.TryAddScoped<ISnapshotTenantFilter, SnapshotTenantFilter>();
