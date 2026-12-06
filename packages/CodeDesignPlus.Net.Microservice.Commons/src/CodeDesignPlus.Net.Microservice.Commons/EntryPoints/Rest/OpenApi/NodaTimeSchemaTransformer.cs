@@ -11,6 +11,10 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 /// <remarks>
 /// Without it they were objects with their internal properties (<c>calendar</c>, <c>era</c>, <c>dayOfYear</c>...), which
 /// is not what travels on the wire. The schema stays inline, without a component, like a <see cref="DateTime"/>.
+/// <para>
+/// The description and the example of each type are the generic ones; a property that documents its own
+/// (<c>summary</c> and <c>example</c>) keeps them.
+/// </para>
 /// </remarks>
 public sealed class NodaTimeSchemaTransformer : IOpenApiSchemaTransformer
 {
@@ -57,8 +61,16 @@ public sealed class NodaTimeSchemaTransformer : IOpenApiSchemaTransformer
 
         schema.Type = nullable ? JsonSchemaType.String | JsonSchemaType.Null : JsonSchemaType.String;
         schema.Format = map.Format;
-        schema.Examples = [JsonValue.Create(map.Example)];
-        schema.Description = map.Description;
+
+        // What the property says of itself (its summary and its example, set by XmlCommentsSchemaTransformer) goes
+        // first; the generic text only fills what the property does not say.
+        if (schema.Examples is null || schema.Examples.Count == 0)
+            schema.Examples = [JsonValue.Create(map.Example)];
+        else
+            schema.Examples = [.. schema.Examples.Select(x => x is JsonValue value && value.TryGetValue<string>(out _) ? x : JsonValue.Create(x?.ToJsonString().Trim('"')))];
+
+        if (string.IsNullOrWhiteSpace(schema.Description))
+            schema.Description = map.Description;
         schema.Properties?.Clear();
         schema.Required?.Clear();
         schema.AdditionalProperties = null;

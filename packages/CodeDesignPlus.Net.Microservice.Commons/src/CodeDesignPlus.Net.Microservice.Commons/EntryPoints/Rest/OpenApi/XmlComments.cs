@@ -97,7 +97,8 @@ public sealed partial class XmlComments
 
     /// <summary>
     /// The text of an element of the documentation, ready to show: references by their short name, code between
-    /// backticks, paragraphs separated by a blank line and the indentation of the source removed.
+    /// backticks, paragraphs separated by a blank line and the indentation of the source removed. An <c>example</c>
+    /// inside the element is left out: it is the example of the schema (<see cref="Example"/>).
     /// </summary>
     /// <param name="element">The element, such as <c>summary</c> or <c>remarks</c>.</param>
     /// <returns>The text, or <see langword="null"/> if the element is missing or empty.</returns>
@@ -119,6 +120,24 @@ public sealed partial class XmlComments
         return result.Length == 0 ? null : result;
     }
 
+    /// <summary>
+    /// The <c>example</c> of a member: its own element, or the one inside its <c>summary</c>.
+    /// </summary>
+    /// <remarks>
+    /// The property of a positional record is documented with a <c>param</c> of the record, and the compiler copies that
+    /// <c>param</c> whole into the <c>summary</c> of the property: an <c>example</c> written inside the <c>param</c> ends
+    /// inside the <c>summary</c>.
+    /// </remarks>
+    /// <param name="member">The <c>member</c> element of a property or a field.</param>
+    /// <returns>The text of the example, or <see langword="null"/> if it has none.</returns>
+    public static string Example(XElement member)
+    {
+        var example = member?.Element("example") ?? member?.Element("summary")?.Element("example");
+        var text = example?.Value.Trim();
+
+        return string.IsNullOrEmpty(text) ? null : text;
+    }
+
     private static void Write(XElement element, StringBuilder text)
     {
         foreach (var node in element.Nodes())
@@ -133,6 +152,9 @@ public sealed partial class XmlComments
                     break;
                 case XElement { Name.LocalName: "paramref" or "typeparamref" } reference:
                     text.Append(reference.Attribute("name")?.Value);
+                    break;
+                case XElement { Name.LocalName: "example" }:
+                    // The example is a value of the schema, not part of the text (see Example).
                     break;
                 case XElement { Name.LocalName: "c" } code:
                     text.Append('`').Append(code.Value).Append('`');

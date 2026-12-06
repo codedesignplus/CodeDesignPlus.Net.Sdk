@@ -10,8 +10,13 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 /// <see cref="MinorUnitsSchemaTransformer"/> marks every amount in the schema, but the MCP gateway only gives the agent
 /// the input schema of each tool, not the one of the response: the mark of <c>totalDue: 706167868</c> did not reach it
 /// and it read pesos. The description does reach it, so the notice goes there, only on the operations whose successful
-/// response carries an amount; and also in the summary when the operation has one, because then the gateway uses the
-/// summary and drops the description.
+/// response carries an amount.
+/// <para>
+/// The summary is the title of the operation, and in the main document, the one Scalar shows to the clients, the
+/// notice stays out of it: the title read «Gets a lease Money amounts in the response are…». Only the MCP document
+/// also adds it to the summary, because when an operation has one the gateway uses the summary and drops the
+/// description.
+/// </para>
 /// </remarks>
 public sealed class MoneyResponseDocumentTransformer : IOpenApiDocumentTransformer
 {
@@ -39,7 +44,7 @@ public sealed class MoneyResponseDocumentTransformer : IOpenApiDocumentTransform
 
             operation.Description = OpenApiSchemaHelpers.Append(operation.Description, Notice, "\n\n");
 
-            if (!string.IsNullOrWhiteSpace(operation.Summary))
+            if (context.DocumentName == OpenApiDocuments.Mcp && !string.IsNullOrWhiteSpace(operation.Summary))
                 operation.Summary = OpenApiSchemaHelpers.Append(operation.Summary, Notice);
         }
 
