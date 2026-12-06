@@ -58,7 +58,7 @@ public static class ServiceCollectionExtensions
     {
         var startups = AppDomain.CurrentDomain
             .GetAssemblies()
-            .SelectManyTypesSafely()
+            .GetLoadableTypes()
             .Where(x => x.FullName != null && (!x.FullName.StartsWith("Castle") || !x.FullName.Contains("DynamicProxyGenAssembly")))
             .Where(x => typeof(IStartup).IsAssignableFrom(x) && !x.IsInterface && !x.IsAbstract)
             .Select(x => (IStartup)Activator.CreateInstance(x)!)

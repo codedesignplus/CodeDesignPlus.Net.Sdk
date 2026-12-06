@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using CodeDesignPlus.Net.Core.Extensions;
 using FluentValidation;
 using FluentValidation.Validators;
 using Microsoft.AspNetCore.OpenApi;
@@ -233,21 +234,9 @@ public sealed class FluentValidationSchemaTransformer(IServiceProvider services,
     private static Type[] FindTypes(string name) => TypesByName.GetOrAdd(name, key => AppDomain.CurrentDomain
         .GetAssemblies()
         .Where(x => !x.IsDynamic)
-        .SelectMany(GetTypes)
+        .GetLoadableTypes()
         .Where(x => x.Name == key && !x.IsAbstract)
         .ToArray());
-
-    private static IEnumerable<Type> GetTypes(System.Reflection.Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (System.Reflection.ReflectionTypeLoadException exception)
-        {
-            return exception.Types.Where(x => x is not null);
-        }
-    }
 
     private static bool IsNumber(OpenApiSchema property) => property.Has(JsonSchemaType.Integer) || property.Has(JsonSchemaType.Number);
 
