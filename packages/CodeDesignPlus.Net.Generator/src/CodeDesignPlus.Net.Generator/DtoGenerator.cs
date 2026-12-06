@@ -94,6 +94,9 @@ namespace CodeDesignPlus.Net.Generator
             var dtoName = command.ContainingType != null ? $"{command.ContainingType.Name}Dto" : Regex.Replace(command.Name, PATTERN, "Dto", RegexOptions.None, System.TimeSpan.FromSeconds(1));
             codeBuilder.AppendLine($"namespace CodeDesignPlus.Microservice.Api.Dtos");
             codeBuilder.AppendLine("{");
+
+            AddTypeDocumentation(codeBuilder, command);
+
             codeBuilder.AppendLine($"public class {dtoName}");
             codeBuilder.AppendLine("{");
             
@@ -103,6 +106,33 @@ namespace CodeDesignPlus.Net.Generator
             codeBuilder.AppendLine("}");
 
             context.AddSource($"{dtoName}.g.cs", SourceText.From(codeBuilder.ToString(), Encoding.UTF8));
+        }
+
+        /// <summary>
+        /// The elements of the documentation of the command that describe the type and reach the DTO.
+        /// </summary>
+        private static readonly string[] TypeDocumentation = { "summary", "remarks", "example" };
+
+        /// <summary>
+        /// Copies the documentation of the command to the DTO: its <c>summary</c>, its <c>remarks</c> and its
+        /// <c>example</c>.
+        /// </summary>
+        /// <remarks>
+        /// The DTO is the body the OpenAPI document describes: without this, the schema of the body had no description
+        /// and Scalar showed it as a bare object. The <c>param</c> elements are not copied here; each one goes to its
+        /// property.
+        /// </remarks>
+        /// <param name="codeBuilder">StringBuilder to add the documentation.</param>
+        /// <param name="command">The command class to generate the DTO.</param>
+        private static void AddTypeDocumentation(StringBuilder codeBuilder, INamedTypeSymbol command)
+        {
+            var documentation = Parse(command.GetDocumentationCommentXml());
+
+            if (documentation == null)
+                return;
+
+            foreach (var name in TypeDocumentation)
+                Write(codeBuilder, Trim(documentation.Element(name)), string.Empty);
         }
 
         /// <summary>
@@ -177,7 +207,7 @@ namespace CodeDesignPlus.Net.Generator
             Write(codeBuilder, example);
         }
 
-        private static void Write(StringBuilder codeBuilder, XElement element)
+        private static void Write(StringBuilder codeBuilder, XElement element, string indent = "\t\t ")
         {
             if (element == null || string.IsNullOrWhiteSpace(element.Value))
                 return;
@@ -185,7 +215,7 @@ namespace CodeDesignPlus.Net.Generator
             var xml = element.ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n");
 
             foreach (var line in xml.Split('\n'))
-                codeBuilder.AppendLine($"\t\t /// {line.Trim()}");
+                codeBuilder.AppendLine($"{indent}/// {line.Trim()}");
         }
 
         private static XElement Trim(XElement element)
