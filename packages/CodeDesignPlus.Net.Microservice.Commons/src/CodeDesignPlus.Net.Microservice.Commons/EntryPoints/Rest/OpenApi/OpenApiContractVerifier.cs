@@ -74,19 +74,28 @@ public sealed record ContractMismatch(Type Type, string Property, ContractMismat
 public static class OpenApiContractVerifier
 {
     /// <summary>
-    /// Verifies every operation of the registered controllers.
+    /// Verifies every operation of the registered controllers that the document includes.
     /// </summary>
     /// <param name="services">The application services, with MVC, Newtonsoft and the OpenAPI documents registered.</param>
     /// <param name="documentName">The document to verify.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The differences found; empty if the contract is faithful.</returns>
+    /// <remarks>
+    /// The operations are filtered with the same <see cref="OpenApiOptions.ShouldInclude"/> the document is generated
+    /// with, so an operation the document leaves out (for example one marked with <see cref="ExcludeFromMcpAttribute"/>
+    /// in <see cref="OpenApiDocuments.Mcp"/>) is not verified against it. A type that an included operation also uses
+    /// is still verified.
+    /// </remarks>
     public static Task<IReadOnlyList<ContractMismatch>> VerifyAsync(IServiceProvider services, string documentName = OpenApiDocuments.Main, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(services);
 
+        var options = services.GetRequiredService<IOptionsMonitor<OpenApiOptions>>().Get(documentName);
+
         var descriptions = services.GetRequiredService<IApiDescriptionGroupCollectionProvider>()
             .ApiDescriptionGroups.Items
             .SelectMany(x => x.Items)
+            .Where(options.ShouldInclude)
             .ToList();
 
         var inputs = descriptions
