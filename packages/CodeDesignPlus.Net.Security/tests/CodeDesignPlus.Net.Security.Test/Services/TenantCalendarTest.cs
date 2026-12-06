@@ -14,7 +14,7 @@ using M = CodeDesignPlus.Net.Security.Abstractions.Models;
 namespace CodeDesignPlus.Net.Security.Test.Services;
 
 /// <summary>
-/// El reloj de pared de cada copropiedad (Kappali pendings/791): un job que corre cada hora encuentra a cada copropiedad
+/// El reloj de pared de cada tenant: un job que corre cada hora encuentra a cada tenant
 /// una sola vez al día, desde su hora local, sea cual sea su zona, y no la pierde si esa hora pasó con el servicio caído.
 /// </summary>
 public class TenantCalendarTest
@@ -67,7 +67,7 @@ public class TenantCalendarTest
         this.clock.Setup(x => x.GetCurrentInstant()).Returns(Instant.FromUtc(year, month, day, hour, 0));
 
     /// <summary>
-    /// Corre el job una vez a la hora UTC dada: procesa las copropiedades vencidas y marca cada una, salvo las que
+    /// Corre el job una vez a la hora UTC dada: procesa los tenants pendientes y marca cada una, salvo las que
     /// fallan.
     /// </summary>
     private async Task<List<M.TenantLocalNow>> RunAsync(int year, int month, int day, int utcHour, params Guid[] failing)
@@ -98,7 +98,7 @@ public class TenantCalendarTest
 
     /// <summary>
     /// Veinticuatro corridas de hora en hora, en invierno y en verano (Tijuana cambia de hora; las demás no): cada
-    /// copropiedad sale una sola vez, cuando son las 7:00 en su zona, y con su fecha local.
+    /// tenant sale una sola vez, cuando son las 7:00 en su zona, y con su fecha local.
     /// </summary>
     [Theory]
     [InlineData(1, 15)]
@@ -146,7 +146,7 @@ public class TenantCalendarTest
     }
 
     /// <summary>
-    /// Una copropiedad que falla no se marca y se reintenta en la corrida siguiente; las demás no se repiten.
+    /// Un tenant que falla no se marca y se reintenta en la corrida siguiente; las demás no se repiten.
     /// </summary>
     [Fact]
     public async Task FailedTenant_IsRetriedNextHour_OthersAreNot()
@@ -160,7 +160,7 @@ public class TenantCalendarTest
     }
 
     /// <summary>
-    /// La constancia es por día local: al día siguiente la copropiedad vuelve a estar pendiente.
+    /// La constancia es por día local: al día siguiente el tenant vuelve a estar pendiente.
     /// </summary>
     [Fact]
     public async Task NextLocalDay_TheTenantIsDueAgain()
@@ -171,7 +171,7 @@ public class TenantCalendarTest
     }
 
     /// <summary>
-    /// A las 05:00 UTC del 2 de enero, en Tijuana todavía es el 1 de enero: el «hoy» de cada copropiedad es el suyo.
+    /// A las 05:00 UTC del 2 de enero, en Tijuana todavía es el 1 de enero: el «hoy» de cada tenant es el suyo.
     /// </summary>
     [Fact]
     public async Task TodayIsTheLocalDateOfEachTenant()
@@ -184,7 +184,7 @@ public class TenantCalendarTest
     }
 
     /// <summary>
-    /// Una ciudad sin zona toma la del país; una copropiedad sin ninguna no se salta en silencio: se reporta.
+    /// Una ciudad sin zona toma la del país; un tenant sin ninguna no se salta en silencio: se reporta.
     /// </summary>
     [Theory]
     [InlineData(null)]

@@ -8,8 +8,8 @@ namespace CodeDesignPlus.Net.Security.Abstractions;
 /// </summary>
 /// <remarks>
 /// Instants are stored in UTC, but "today", "due yesterday" or "the 7 a.m. reminder" are calendar values of each
-/// tenant. A job that computes them once, in UTC or in a single zone, gets them right only for one country (Kappali
-/// rule 80, pendings/791). There is no fallback zone: a tenant without one fails with
+/// tenant. A job that computes them once, in UTC or in a single zone, gets them right only for one country. There is
+/// no fallback zone: a tenant without one fails with
 /// <see cref="Errors"/> 9404 instead of falling back to UTC.
 /// </remarks>
 public interface ITenantCalendar

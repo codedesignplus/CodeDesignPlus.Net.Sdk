@@ -71,7 +71,7 @@ public static class ServiceCollectionExtensions
             services.TryAddScoped<ITenantDirectory, TenantDirectory>();
             services.TryAddScoped<IRoleDirectory, RoleDirectory>();
             services.TryAddScoped<ITenant, Tenant>();
-            // El reloj de pared de cada copropiedad, para los jobs que no tienen una en sesion (Kappali pendings/791).
+            // The wall clock of each tenant, for code that runs without a tenant in scope, such as recurring jobs.
             services.TryAddSingleton<NodaTime.IClock>(NodaTime.SystemClock.Instance);
             services.TryAddScoped<ITenantCalendar, TenantCalendar>();
             services.TryAddEnumerable(ServiceDescriptor.Scoped<IEventScopeInitializer, TenantEventScopeInitializer>());

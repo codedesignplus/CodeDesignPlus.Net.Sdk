@@ -37,7 +37,7 @@ public class TenantCalendar(ITenantDirectory directory, ICacheManager cacheManag
         if (zone is null)
             logger.LogError("The time zone of tenant {TenantId} could not be resolved ({ZoneId}).", tenantId, zoneId);
 
-        // No fallback zone and no UTC: a tenant without a zone is an error (Kappali rule 80).
+        // No fallback zone and no UTC: a tenant without a zone is an error.
         Guard.IsNull(zone, Layer.Infrastructure, Errors.TenantTimeZoneNotConfigured);
 
         return zone;
