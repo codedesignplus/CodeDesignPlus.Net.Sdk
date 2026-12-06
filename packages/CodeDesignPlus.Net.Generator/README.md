@@ -36,6 +36,12 @@ To install the package, run the following command:
 dotnet add package CodeDesignPlus.Net.Generator
 ```
 
+### Package layout
+The package carries two assemblies:
+
+- `analyzers/dotnet/cs/CodeDesignPlus.Net.Generator.dll`: the source generator. It depends on Roslyn and runs only inside the compiler; it never reaches the output of the application.
+- `lib/netstandard2.0/CodeDesignPlus.Net.Generator.Attributes.dll`: the `[DtoGenerator]` attribute (namespace `CodeDesignPlus.Net.Generator.Attributes`). It has no dependencies, and it is the only assembly of the package that is copied to the output, so a library that reads the attribute at runtime (Mapster) loads it safely.
+
 ## Usage
 For more information regarding the library, you can visit our documentation at [CodeDesignPlus Doc](https://doc.codedesignplus.com)
 

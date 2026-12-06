@@ -19,8 +19,13 @@
 		<AllowedOutputExtensionsInPackageBuildOutputFolder>$(AllowedOutputExtensionsInPackageBuildOutputFolder);.pdb</AllowedOutputExtensionsInPackageBuildOutputFolder>
 		<EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
 		<NoWarn>CS8669</NoWarn>
-
-
+		<!--
+		  The generator is an analyzer only: its assembly depends on Roslyn, which is not deployed with the application.
+		  Placed in lib/ it reached the runtime output of every consumer, and a library reading the [DtoGenerator]
+		  attribute (Mapster) loaded it, so Assembly.GetTypes() on it threw ReflectionTypeLoadException. The lib/ folder
+		  carries only CodeDesignPlus.Net.Generator.Attributes, which has no dependency.
+		-->
+		<IncludeBuildOutput>false</IncludeBuildOutput>
 	</PropertyGroup>
 	<ItemGroup>
 		<None Include="..\..\LICENSE.md" Pack="true" PackagePath="docs" />
@@ -42,12 +47,16 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<None Remove="bin\Debug\netstandard2.0\\CodeDesignPlus.Net.Generator.dll" />
+		<!-- Compile-time only: the generator matches the attribute by name and never loads it. -->
+		<ProjectReference Include="..\CodeDesignPlus.Net.Generator.Attributes\CodeDesignPlus.Net.Generator.Attributes.csproj" PrivateAssets="all" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Package the generator in the analyzer directory of the nuget package -->
+		<!-- The generator goes only to the analyzer directory of the package. -->
 		<None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+		<!-- The attributes the consumer compiles against: the only assembly of the package that reaches its runtime output. -->
+		<None Include="$(OutputPath)\CodeDesignPlus.Net.Generator.Attributes.dll" Pack="true" PackagePath="lib/netstandard2.0" Visible="false" />
+		<None Include="$(OutputPath)\CodeDesignPlus.Net.Generator.Attributes.xml" Pack="true" PackagePath="lib/netstandard2.0" Visible="false" />
 	</ItemGroup>
 
 	<PropertyGroup>
