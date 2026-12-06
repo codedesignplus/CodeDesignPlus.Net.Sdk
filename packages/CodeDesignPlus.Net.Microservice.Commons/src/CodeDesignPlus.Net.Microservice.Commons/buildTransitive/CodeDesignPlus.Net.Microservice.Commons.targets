@@ -1,0 +1,22 @@
+<Project>
+  <!--
+    XmlComments reads the documentation of each assembly from {assembly}.xml next to the binaries, and NuGet does not
+    copy the XML of the packages (CopyDocumentationFilesFromPackages is false by default): the types of the SDK, such as
+    MoneyInput or Item<T>, reached the OpenAPI document without their descriptions and examples. This copies, on build
+    and on publish, only the documentation of the packages whose id starts with one of the prefixes of
+    CodeDesignPlusDocumentationPackages.
+  -->
+  <PropertyGroup>
+    <CodeDesignPlusDocumentationPackages Condition="'$(CodeDesignPlusDocumentationPackages)' == ''">CodeDesignPlus.;Kappali.</CodeDesignPlusDocumentationPackages>
+  </PropertyGroup>
+
+  <Target Name="CopyCodeDesignPlusDocumentation" AfterTargets="ResolveLockFileCopyLocalFiles" Condition="'$(CopyDocumentationFilesFromPackages)' != 'true'">
+    <ItemGroup>
+      <_CodeDesignPlusDocumentationPrefix Include="$(CodeDesignPlusDocumentationPackages)" />
+      <_CodeDesignPlusDocumentationAssembly Include="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.AssetType)' == 'runtime' and '%(RuntimeCopyLocalItems.Extension)' == '.dll'" />
+      <_CodeDesignPlusDocumentationCandidate Include="@(_CodeDesignPlusDocumentationAssembly->'%(RootDir)%(Directory)%(Filename).xml')" Prefix="%(_CodeDesignPlusDocumentationPrefix.Identity)" />
+      <_CodeDesignPlusDocumentation Include="@(_CodeDesignPlusDocumentationCandidate)" Condition="$([System.String]::Copy('%(_CodeDesignPlusDocumentationCandidate.NuGetPackageId)').StartsWith('%(_CodeDesignPlusDocumentationCandidate.Prefix)')) and Exists('%(_CodeDesignPlusDocumentationCandidate.FullPath)')" />
+      <ReferenceCopyLocalPaths Include="@(_CodeDesignPlusDocumentation)" Exclude="@(ReferenceCopyLocalPaths)" DestinationSubPath="%(Filename)%(Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

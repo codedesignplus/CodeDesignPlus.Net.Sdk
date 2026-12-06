@@ -448,7 +448,8 @@ public class OpenApiContractTest
         // Through a reference and a generic: SampleDto carries Money.
         Assert.Contains(notice, paths["/api/Sample/page"].Operations[HttpMethod.Get].Description, StringComparison.Ordinal);
 
-        // With a summary the gateway uses the summary and not the description: the notice goes there too, once.
+        // With a summary the gateway uses the summary and not the description: in the MCP document the notice goes
+        // there too, once.
         var summary = paths["/api/Sample/summary"].Operations[HttpMethod.Get].Summary;
 
         Assert.StartsWith("Returns the portfolio summary.", summary, StringComparison.Ordinal);
@@ -460,6 +461,177 @@ public class OpenApiContractTest
         // Without amounts in the response, or without a response: nothing.
         Assert.DoesNotContain(notice, paths["/api/Sample/spot"].Operations[HttpMethod.Get].Description ?? string.Empty, StringComparison.Ordinal);
         Assert.DoesNotContain(notice, paths["/api/Sample"].Operations[HttpMethod.Post].Description ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// En el documento principal, el que Scalar muestra a los clientes, el aviso de dinero va en la descripción y el
+    /// título queda intacto: antes se leía «Gets a lease Money amounts in the response are…».
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_ResponseWithMoney_LeavesTheTitleAloneInTheMainDocument()
+    {
+        var operation = (await Document()).Paths["/api/Sample/summary"].Operations[HttpMethod.Get];
+
+        Assert.Equal("Returns the portfolio summary.", operation.Summary);
+        Assert.Contains(MoneyResponseDocumentTransformer.Notice, operation.Description, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// En un record posicional el compilador copia el <c>param</c> al <c>summary</c> de la propiedad, con el
+    /// <c>example</c> adentro: sale como ejemplo del esquema y la descripción queda limpia.
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_PositionalRecord_TakesTheExampleOutOfTheParam()
+    {
+        var properties = (await Document(OpenApiDocuments.Main, typeof(LeaseController))).Components.Schemas[nameof(RegisterLeaseDto)].Properties;
+
+        Assert.Equal("The identifier of the lease.", properties["id"].Description);
+        Assert.Equal("3fa85f64-5717-4562-b3fc-2c963f66afa6", Assert.Single(properties["id"].Examples!).GetValue<string>());
+
+        // Without a space before the example, and with the example on its own line.
+        Assert.Equal("The name of the tenant.", properties["tenant"].Description);
+        Assert.Equal("Ana Pérez", Assert.Single(properties["tenant"].Examples!).GetValue<string>());
+        Assert.Equal("How many months the lease lasts.", properties["months"].Description);
+        Assert.Equal(12, Assert.Single(properties["months"].Examples!).GetValue<int>());
+
+        // Without an example: the description alone.
+        Assert.Equal("Free notes, without an example.", properties["notes"].Description);
+        Assert.True(properties["notes"].Examples is null || properties["notes"].Examples.Count == 0);
+    }
+
+    /// <summary>
+    /// Una fecha de NodaTime conserva lo que dice su propiedad; el texto y el ejemplo genéricos solo llenan lo que
+    /// falta.
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_NodaTime_KeepsWhatThePropertyDocuments()
+    {
+        var schemas = (await Document(OpenApiDocuments.Main, typeof(LeaseController))).Components.Schemas;
+        var register = schemas[nameof(RegisterLeaseDto)].Properties;
+        var lease = schemas[nameof(LeaseDto)].Properties;
+
+        // Summary and example of the property (inside the param of the record, or its own elements).
+        Assert.Equal("When the lease starts.", register["startsAt"].Description);
+        AssertString(register["startsAt"], "date-time", "2027-01-01T05:00:00Z");
+        Assert.Equal("The day the lease was signed.", register["signedOn"].Description);
+        AssertString(register["signedOn"], "date", "2026-12-20");
+        Assert.Equal("When the lease ends.", lease["endsAt"].Description);
+        AssertString(lease["endsAt"], "date-time", "2027-12-31T05:00:00Z");
+
+        // Only a summary: the generic example.
+        Assert.Equal("The last day of the lease.", lease["lastDay"].Description);
+        AssertString(lease["lastDay"], "date", "2026-11-25");
+
+        // Nothing documented: the generic text and example.
+        var at = schemas[nameof(CreateSampleDto)].Properties["at"];
+
+        Assert.Equal("An instant in UTC, ISO 8601.", at.Description);
+        AssertString(at, "date-time", "2026-11-25T15:00:00Z");
+    }
+
+    /// <summary>
+    /// Una propiedad que es un <c>$ref</c> (enum, value object, <c>Item&lt;T&gt;</c>) lleva su descripción y su ejemplo
+    /// al lado de la referencia en OpenAPI 3.1, sin tocar el componente que comparten las demás.
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_ReferencedProperty_CarriesItsDescriptionNextToTheRef()
+    {
+        var json = await Json(OpenApiDocuments.Main, typeof(LeaseController));
+        var schemas = json["components"]!["schemas"]!;
+        var properties = schemas[nameof(LeaseDto)]!["properties"]!;
+
+        var kind = properties["kind"]!;
+
+        Assert.Equal("#/components/schemas/LeaseKind", kind["$ref"]!.GetValue<string>());
+        Assert.Equal("What the unit is leased for.", kind["description"]!.GetValue<string>());
+        Assert.Equal(2, kind["examples"]![0]!.GetValue<int>());
+
+        var spot = properties["spot"]!;
+
+        Assert.Equal("#/components/schemas/SampleSpot", spot["$ref"]!.GetValue<string>());
+        Assert.Equal("The parking spot that comes with the lease.", spot["description"]!.GetValue<string>());
+
+        Assert.Equal("The unit leased.", properties["unit"]!["description"]!.GetValue<string>());
+        Assert.Equal("The monthly rent.", schemas[nameof(RegisterLeaseDto)]!["properties"]!["rent"]!["description"]!.GetValue<string>());
+
+        // The nullable one is an inline oneOf: the description and the example go on it.
+        var previous = properties["previousKind"]!;
+
+        Assert.NotNull(previous["oneOf"]);
+        Assert.Equal("What the unit was leased for before, if it was.", previous["description"]!.GetValue<string>());
+        Assert.Equal(1, previous["examples"]![0]!.GetValue<int>());
+
+        // The components keep the description of their type.
+        Assert.StartsWith("The kind of a lease.", schemas["LeaseKind"]!["description"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.StartsWith("Como `Unit` de parking", schemas[nameof(SampleSpot)]!["description"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        Assert.DoesNotContain(PropertyDocumentationDocumentTransformer.Extension, json.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// OpenAPI 3.0 ignora lo que va al lado de un <c>$ref</c>: en el documento MCP la referencia va dentro de un
+    /// <c>allOf</c> que lleva la descripción y el ejemplo.
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_ReferencedPropertyInTheMcpDocument_GoesInsideAnAllOf()
+    {
+        var json = await Json(OpenApiDocuments.Mcp, typeof(LeaseController));
+        var properties = json["components"]!["schemas"]![nameof(RegisterLeaseDto)]!["properties"]!;
+
+        var kind = properties["kind"]!;
+
+        Assert.Null(kind["$ref"]);
+        Assert.Equal("#/components/schemas/LeaseKind", Assert.Single(kind["allOf"]!.AsArray())!["$ref"]!.GetValue<string>());
+        Assert.Equal("What the unit is leased for.", kind["description"]!.GetValue<string>());
+        Assert.Equal(2, kind["example"]!.GetValue<int>());
+
+        var rent = properties["rent"]!;
+
+        Assert.Equal("#/components/schemas/MoneyInput", Assert.Single(rent["allOf"]!.AsArray())!["$ref"]!.GetValue<string>());
+        Assert.Equal("The monthly rent.", rent["description"]!.GetValue<string>());
+
+        var previous = properties["previousKind"]!;
+
+        Assert.Equal("What the unit was leased for before, if it was.", previous["description"]!.GetValue<string>());
+        Assert.Equal(1, previous["example"]!.GetValue<int>());
+
+        Assert.DoesNotContain(PropertyDocumentationDocumentTransformer.Extension, json.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Los contratos documentados, con las referencias envueltas, siguen pasando el verificador en los dos documentos.
+    /// </summary>
+    [Theory]
+    [InlineData(OpenApiDocuments.Main)]
+    [InlineData(OpenApiDocuments.Mcp)]
+    public async Task Verify_DocumentedContract_FindsNoMismatch(string name)
+    {
+        var services = Build(withSdk: true, typeof(LeaseController));
+
+        var mismatches = await OpenApiContractVerifier.VerifyAsync(services, [typeof(RegisterLeaseDto)], [typeof(LeaseDto)], name);
+
+        Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
+    }
+
+    /// <summary>
+    /// Los tipos de entrada del SDK llegan con su descripción para el cliente y un ejemplo en cada propiedad.
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_SdkTypes_AreDocumented()
+    {
+        var schemas = (await Document(OpenApiDocuments.Main, typeof(LeaseController))).Components.Schemas;
+
+        var money = schemas[nameof(MoneyInput)];
+
+        Assert.StartsWith("An amount of money as the user types it", money.Description, StringComparison.Ordinal);
+        Assert.Equal(4500000, Assert.Single(money.Properties["amount"].Examples!).GetValue<int>());
+        Assert.Equal("COP", Assert.Single(money.Properties["currency"].Examples!).GetValue<string>());
+
+        var item = schemas["StringItem"];
+
+        Assert.StartsWith("A reference to a record of another service", item.Description, StringComparison.Ordinal);
+        Assert.Equal("The identifier of the record.", item.Properties["id"].Description);
+        Assert.Equal("Tower 1 - 101", Assert.Single(item.Properties["value"].Examples!).GetValue<string>());
     }
 
     [Fact]
@@ -533,9 +705,9 @@ public class OpenApiContractTest
     private static Task<OpenApiDocument> Document(string name = OpenApiDocuments.Main, params Type[] extraControllers) =>
         Build(withSdk: true, extraControllers).GetRequiredKeyedService<IOpenApiDocumentProvider>(name).GetOpenApiDocumentAsync();
 
-    private static async Task<JsonNode> Json(string name)
+    private static async Task<JsonNode> Json(string name, params Type[] extraControllers)
     {
-        await using var app = await Start(withSdk: true);
+        await using var app = await Start(withSdk: true, extraControllers);
 
         return JsonNode.Parse(await app.GetTestClient().GetStringAsync($"/openapi/{name}.json"));
     }
@@ -543,9 +715,9 @@ public class OpenApiContractTest
     /// <summary>
     /// A REST like the ones of the microservices, started on a test server with <c>UseCoreOpenApi</c>.
     /// </summary>
-    private static async Task<WebApplication> Start(bool withSdk)
+    private static async Task<WebApplication> Start(bool withSdk, params Type[] extraControllers)
     {
-        var app = Create(withSdk);
+        var app = Create(withSdk, extraControllers);
 
         if (withSdk)
             app.UseCoreOpenApi();

@@ -164,6 +164,7 @@ public static class OpenApiExtensions
         options.AddSchemaTransformer<MinorUnitsSchemaTransformer>();
         options.AddSchemaTransformer<FluentValidationSchemaTransformer>();
 
+        options.AddDocumentTransformer<PropertyDocumentationDocumentTransformer>();
         options.AddDocumentTransformer(new CoreDocumentTransformer(coreOptions, reference));
         options.AddDocumentTransformer<ErrorResponsesTransformer>();
         options.AddDocumentTransformer<MoneyResponseDocumentTransformer>();
