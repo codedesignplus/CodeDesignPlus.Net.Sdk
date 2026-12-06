@@ -1,6 +1,9 @@
 namespace CodeDesignPlus.Net.ValueObjects.Financial;
 
 /// <summary>
+/// An amount of money as the user types it: in the major unit of the currency (pesos, dollars), with decimals.
+/// </summary>
+/// <remarks>
 /// WRITE contract for a monetary amount received from a client (REST body, gRPC request).
 /// <para>
 /// <b><see cref="Amount"/> is expressed in MAJOR units</b> (pesos, dollars) exactly as the user typed it.
@@ -12,9 +15,9 @@ namespace CodeDesignPlus.Net.ValueObjects.Financial;
 /// Never use this type in a query response — read DTOs expose <see cref="long"/> in minor units
 /// and the client converts for display.
 /// </para>
-/// </summary>
-/// <param name="Amount">The amount in major units (e.g., 4500000 for $4.500.000 COP).</param>
-/// <param name="Currency">The 3-letter currency code, according to ISO 4217 (e.g., "COP", "USD").</param>
+/// </remarks>
+/// <param name="Amount">The amount in major units (e.g., 4500000 for $4.500.000 COP). <example>4500000</example></param>
+/// <param name="Currency">The 3-letter currency code, according to ISO 4217 (e.g., "COP", "USD"). <example>COP</example></param>
 public sealed record MoneyInput(decimal Amount, string Currency)
 {
     /// <summary>

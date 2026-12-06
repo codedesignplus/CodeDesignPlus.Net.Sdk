@@ -22,6 +22,9 @@
     <None Include="..\..\LICENSE.md" Pack="true" PackagePath="docs" />
     <None Include="..\..\logo.png" Pack="true" PackagePath="icon" />
     <None Include="..\..\README.md" Pack="true" PackagePath="docs" />
+    <!-- Copies the XML documentation of the CodeDesignPlus and Kappali packages next to the binaries of the
+         microservice, where XmlComments reads it. -->
+    <None Include="buildTransitive\CodeDesignPlus.Net.Microservice.Commons.targets" Pack="true" PackagePath="buildTransitive" />
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

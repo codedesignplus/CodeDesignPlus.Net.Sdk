@@ -1,6 +1,9 @@
 namespace CodeDesignPlus.Net.ValueObjects.Financial;
 
 /// <summary>
+/// A tax charged on a price, such as the VAT, with its rate as a percentage.
+/// </summary>
+/// <remarks>
 /// WRITE contract for a <see cref="TaxDefinition"/> received from a client.
 /// <para>
 /// <b><see cref="RatePercentage"/> is expressed as a PERCENTAGE</b> exactly as the user typed it
@@ -12,12 +15,12 @@ namespace CodeDesignPlus.Net.ValueObjects.Financial;
 /// withholding and live in <see cref="WithholdingDefinitionInput"/>. This record used to accept one, and a
 /// client that sent it got a tax that stopped applying below that amount.
 /// </para>
-/// </summary>
-/// <param name="Code">The tax code (e.g., "IVA", "VAT"). Normalized to uppercase by the value object.</param>
-/// <param name="Name">The human-readable name of the tax.</param>
-/// <param name="RatePercentage">The rate as a percentage (e.g., 19 = 19%, 1.5 = 1.5%).</param>
-/// <param name="IsInclusive">Whether the tax is included in the price or added on top.</param>
-/// <param name="Currency">The 3-letter currency code, according to ISO 4217.</param>
+/// </remarks>
+/// <param name="Code">The tax code (e.g., "IVA", "VAT"), in uppercase. <example>IVA</example></param>
+/// <param name="Name">The human-readable name of the tax. <example>IVA 19%</example></param>
+/// <param name="RatePercentage">The rate as a percentage (e.g., 19 = 19%, 1.5 = 1.5%). <example>19</example></param>
+/// <param name="IsInclusive">Whether the tax is included in the price or added on top. <example>false</example></param>
+/// <param name="Currency">The 3-letter currency code, according to ISO 4217. <example>COP</example></param>
 public sealed record TaxDefinitionInput(
     string Code,
     string Name,
