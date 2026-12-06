@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 using Newtonsoft.Json.Serialization;
@@ -12,8 +13,10 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.OpenApi;
 /// A property is writable for Newtonsoft if it has a setter it can use, or if the constructor it deserializes with
 /// (<c>[JsonConstructor]</c>) has a parameter with its name: the value objects of the domain have private setters and
 /// are filled by the constructor. A computed property (<c>Label => $"Spot {Number}"</c>) is read-only, and a client
-/// that sends it is ignored. Only the inline schemas are marked: the schema of an object is a component, shared by
-/// every property that uses it.
+/// that sends it is ignored. The inline schemas are marked here. The schema of an object or an enum is a component,
+/// shared by every property that uses it: the mark is kept in the extension
+/// <see cref="PropertyDocumentationDocumentTransformer.Extension"/>, and
+/// <see cref="PropertyDocumentationDocumentTransformer"/> puts it on the reference of that property alone.
 /// <para>
 /// The generator marks as required every parameter of the constructor without a default value; Newtonsoft fills a
 /// missing one with its default. Here the list starts again with the properties Newtonsoft does require
@@ -49,10 +52,41 @@ public sealed class ContractSchemaTransformer(NewtonsoftContract contract) : IOp
             if (member is null || member.Writable || creator.Contains(name))
                 continue;
 
-            if (property is OpenApiSchema inline && OpenApiSchemaHelpers.IsInline(member.PropertyType, contract))
-                inline.ReadOnly = true;
+            if (OpenApiSchemaHelpers.IsInline(member.PropertyType, contract))
+            {
+                if (property is OpenApiSchema inline)
+                    inline.ReadOnly = true;
+
+                continue;
+            }
+
+            MarkReferenceAsReadOnly(schema, name);
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Keeps in the extension of the schema that the property, a reference to a component, is read-only.
+    /// </summary>
+    /// <param name="schema">The schema of the object.</param>
+    /// <param name="name">The name of the property on the wire.</param>
+    private static void MarkReferenceAsReadOnly(OpenApiSchema schema, string name)
+    {
+        schema.Extensions ??= new Dictionary<string, IOpenApiExtension>();
+
+        if (!schema.Extensions.TryGetValue(PropertyDocumentationDocumentTransformer.Extension, out var extension) || extension is not JsonNodeExtension { Node: JsonObject properties })
+        {
+            properties = [];
+            schema.Extensions[PropertyDocumentationDocumentTransformer.Extension] = new JsonNodeExtension(properties);
+        }
+
+        if (properties[name] is not JsonObject documentation)
+        {
+            documentation = [];
+            properties[name] = documentation;
+        }
+
+        documentation[PropertyDocumentationDocumentTransformer.ReadOnly] = true;
     }
 }

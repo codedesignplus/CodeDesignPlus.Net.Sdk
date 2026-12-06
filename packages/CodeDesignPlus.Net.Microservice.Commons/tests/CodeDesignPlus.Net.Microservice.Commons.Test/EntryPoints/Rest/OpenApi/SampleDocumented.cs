@@ -8,7 +8,8 @@ namespace CodeDesignPlus.Net.Microservice.Commons.Test.EntryPoints.Rest.OpenApi;
 
 // Las formas en que los micros documentan sus contratos (pendings/785): un comando posicional con un <param> por
 // propiedad y el <example> adentro, y un DTO de respuesta con <summary> y <example> en cada propiedad, también en las
-// que son una referencia (enum, value object, Item<T>) o una fecha de NodaTime.
+// que son una referencia (enum, value object, Item<T>) o una fecha de NodaTime. Como AccountingLine.Rule de
+// contabilidad, el comando también expone value objects con setter privado que el body no lleva.
 
 /// <summary>
 /// The kind of a lease.
@@ -46,7 +47,15 @@ public sealed record RegisterLeaseDto(
     SampleSpot Spot,
     Item<string> Unit,
     MoneyInput Rent,
-    string Notes);
+    string Notes)
+{
+    /// <summary>
+    /// The spot the administration assigned. The body does not carry it.
+    /// </summary>
+    public SampleSpot AssignedSpot { get; private set; }
+
+    public LeaseKind? ApprovedKind { get; private set; }
+}
 
 /// <summary>
 /// A lease.
@@ -118,4 +127,9 @@ public sealed class LeaseController : ControllerBase
     [HttpGet("{id}")]
     [ProducesResponseType<LeaseDto>(StatusCodes.Status200OK)]
     public IActionResult Get(Guid id) => this.Ok(new LeaseDto { Id = id });
+
+    [HttpGet("{id}/balance")]
+    [EndpointSummary("Gets the balance of a lease")]
+    [ProducesResponseType<SampleSummaryDto>(StatusCodes.Status200OK)]
+    public IActionResult GetBalance(Guid id) => this.Ok(new SampleSummaryDto());
 }

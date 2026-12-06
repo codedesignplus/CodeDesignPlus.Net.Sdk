@@ -599,6 +599,57 @@ public class OpenApiContractTest
     }
 
     /// <summary>
+    /// Una propiedad que es un <c>$ref</c> y que Newtonsoft no lee del body (como <c>AccountingLine.Rule</c>) sale de solo
+    /// lectura en los dos documentos: la referencia va dentro de un <c>allOf</c> con <c>readOnly</c>, sin marcar el
+    /// componente que comparten las propiedades escribibles. La anulable lleva la marca en su <c>oneOf</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(OpenApiDocuments.Main)]
+    [InlineData(OpenApiDocuments.Mcp)]
+    public async Task GetDocument_ReadOnlyReferencedProperty_IsMarkedOnTheProperty(string name)
+    {
+        var json = await Json(name, typeof(LeaseController));
+        var schemas = json["components"]!["schemas"]!;
+        var properties = schemas[nameof(RegisterLeaseDto)]!["properties"]!;
+
+        var assigned = properties["assignedSpot"]!;
+
+        Assert.Null(assigned["$ref"]);
+        Assert.Equal("#/components/schemas/SampleSpot", Assert.Single(assigned["allOf"]!.AsArray())!["$ref"]!.GetValue<string>());
+        Assert.True(assigned["readOnly"]!.GetValue<bool>());
+        Assert.Equal("The spot the administration assigned. The body does not carry it.", assigned["description"]!.GetValue<string>());
+
+        var approved = properties["approvedKind"]!;
+
+        Assert.NotNull(approved["oneOf"]);
+        Assert.True(approved["readOnly"]!.GetValue<bool>());
+
+        // The writable properties of the same types, and the components, stay writable.
+        Assert.Null(properties["spot"]!["readOnly"]);
+        Assert.Null(properties["previousKind"]!["readOnly"]);
+        Assert.Null(schemas[nameof(SampleSpot)]!["readOnly"]);
+        Assert.Null(schemas["LeaseKind"]!["readOnly"]);
+
+        Assert.DoesNotContain(PropertyDocumentationDocumentTransformer.Extension, json.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// En el documento MCP el aviso de dinero va al final del <c>summary</c>; si el título no termina en punto, se le
+    /// pone uno: antes quedaba «Gets an accounting entry Money amounts…».
+    /// </summary>
+    [Fact]
+    public async Task GetDocument_ResponseWithMoney_SeparatesTheNoticeFromASummaryWithoutAPeriod()
+    {
+        var mcp = (await Document(OpenApiDocuments.Mcp, typeof(LeaseController))).Paths["/api/Lease/{id}/balance"].Operations[HttpMethod.Get];
+
+        Assert.Equal($"Gets the balance of a lease. {MoneyResponseDocumentTransformer.Notice}", mcp.Summary);
+
+        var main = (await Document(OpenApiDocuments.Main, typeof(LeaseController))).Paths["/api/Lease/{id}/balance"].Operations[HttpMethod.Get];
+
+        Assert.Equal("Gets the balance of a lease", main.Summary);
+    }
+
+    /// <summary>
     /// Los contratos documentados, con las referencias envueltas, siguen pasando el verificador en los dos documentos.
     /// </summary>
     [Theory]
