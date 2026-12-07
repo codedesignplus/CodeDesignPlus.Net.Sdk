@@ -149,7 +149,8 @@ public class ServiceCollectionExtensionsTest
 
         // Assert
         Assert.NotEmpty(serviceCollection);
-        Assert.Equal(41, serviceCollection.Count);
+        // 42: AddMeter("CodeDesignPlus.Net.PubSub") registers one more (pendings/794).
+        Assert.Equal(42, serviceCollection.Count);
     }
 
     [Fact]

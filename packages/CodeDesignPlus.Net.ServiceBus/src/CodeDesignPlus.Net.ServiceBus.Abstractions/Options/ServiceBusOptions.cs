@@ -1,4 +1,4 @@
-namespace CodeDesignPlus.Net.ServiceBus.Abstractions.Options;
+﻿namespace CodeDesignPlus.Net.ServiceBus.Abstractions.Options;
 
 /// <summary>
 /// Options to setting of the Azure Service Bus transport for the pub/sub contract.
@@ -105,6 +105,32 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
     public int MessageTimeToLiveHours { get; set; } = 48;
 
     /// <summary>
+    /// Gets or sets a value indicating whether events whose topic has no subscriptions are not published.
+    /// </summary>
+    /// <remarks>
+    /// Service Bus descarta lo que llega a un topic sin suscripciones; publicarlo solo carga la bandeja de salida y la base
+    /// del micro (pendings/794). La lista de topics con suscriptores se consulta al arrancar, antes de que el micro se declare
+    /// listo, y se refresca cada <see cref="SubscriberIndexRefreshSeconds"/>. Si la consulta falla, se publica todo.
+    /// </remarks>
+    public bool SkipTopicsWithoutSubscribers { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets how often, in seconds, the list of topics with subscriptions is refreshed.
+    /// </summary>
+    /// <remarks>
+    /// Es lo que tarda, como mucho, un consumidor nuevo en empezar a recibir los eventos de un productor que ya estaba en
+    /// marcha. Cada refresco cuesta unas pocas llamadas de administración por réplica (una por cada cien topics).
+    /// </remarks>
+    [Range(30, 3600)]
+    public int SubscriberIndexRefreshSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Gets or sets the time limit, in seconds, of each query of the topics with subscriptions.
+    /// </summary>
+    [Range(1, 300)]
+    public int SubscriberIndexTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
     /// Determines whether the specified object is valid.
     /// </summary>
     /// <param name="validationContext">The context that contains the object to validate.</param>
@@ -129,6 +155,8 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
         Validator.TryValidateProperty(this.LockDurationSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.LockDurationSeconds) }, results);
         Validator.TryValidateProperty(this.MaxAutoLockRenewalMinutes, new ValidationContext(this, null, null) { MemberName = nameof(this.MaxAutoLockRenewalMinutes) }, results);
         Validator.TryValidateProperty(this.MessageTimeToLiveHours, new ValidationContext(this, null, null) { MemberName = nameof(this.MessageTimeToLiveHours) }, results);
+        Validator.TryValidateProperty(this.SubscriberIndexRefreshSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.SubscriberIndexRefreshSeconds) }, results);
+        Validator.TryValidateProperty(this.SubscriberIndexTimeoutSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.SubscriberIndexTimeoutSeconds) }, results);
 
         if (this.RetryIntervalMs > this.MaxRetryIntervalMs)
             results.Add(new ValidationResult(

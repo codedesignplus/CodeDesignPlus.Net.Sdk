@@ -82,6 +82,9 @@ public static class ServiceCollectionExtensions
         {
             metricsBuilder.AddMetricsAspNetCoreInstrumentation(observabilityOptions.Metrics.AspNetCore);
 
+            // Los eventos que no se publican por no tener suscriptores (pendings/794).
+            metricsBuilder.AddMeter("CodeDesignPlus.Net.PubSub");
+
             metricsBuilder.AddOtlpExporter(x =>
             {
                 x.Endpoint = observabilityOptions.ServerOtel;
