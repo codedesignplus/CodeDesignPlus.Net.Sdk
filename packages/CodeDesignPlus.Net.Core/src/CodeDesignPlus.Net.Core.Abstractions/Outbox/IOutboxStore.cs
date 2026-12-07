@@ -10,12 +10,11 @@ namespace CodeDesignPlus.Net.Core.Abstractions.Outbox;
 public interface IOutboxStore
 {
     /// <summary>
-    /// Crea los índices de la bandeja: el de los pendientes y el que borra lo enviado pasado el plazo de retención.
+    /// Crea el índice de los pendientes.
     /// </summary>
-    /// <param name="sentRetention">Cuánto se guarda un mensaje después de enviado.</param>
     /// <param name="cancellationToken">El token de cancelación.</param>
     /// <returns>La tarea.</returns>
-    Task EnsureIndexesAsync(Duration sentRetention, CancellationToken cancellationToken);
+    Task EnsureIndexesAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Encola los mensajes. Un mensaje que ya estaba (mismo identificador) no se duplica.
@@ -26,22 +25,27 @@ public interface IOutboxStore
     Task AddAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Reclama el pendiente más antiguo que ya toca enviar y que nadie tiene reclamado, para que otra réplica no lo envíe
-    /// a la vez.
+    /// Reclama de una vez hasta <paramref name="maxCount"/> pendientes que ya toca enviar y que nadie tiene reclamados,
+    /// los que antes tocan primero, para que otra réplica no los envíe a la vez (pendings/794).
     /// </summary>
-    /// <param name="owner">Quién lo reclama.</param>
-    /// <param name="lease">Cuánto dura el reclamo; pasado ese plazo, otra réplica puede reclamarlo.</param>
+    /// <remarks>
+    /// Un mensaje lo reclama una sola réplica. Si otra se llevó los candidatos entre la búsqueda y el reclamo, se vuelve a
+    /// buscar; vacío significa que no queda nada que enviar. Un reclamo vencido deja el mensaje disponible otra vez.
+    /// </remarks>
+    /// <param name="owner">Quién los reclama.</param>
+    /// <param name="maxCount">Cuántos como máximo.</param>
+    /// <param name="lease">Cuánto dura el reclamo; pasado ese plazo, otra réplica puede reclamarlos.</param>
     /// <param name="cancellationToken">El token de cancelación.</param>
-    /// <returns>El mensaje reclamado, o nulo si no hay ninguno.</returns>
-    Task<OutboxMessage?> LeaseNextAsync(string owner, Duration lease, CancellationToken cancellationToken);
+    /// <returns>Los mensajes reclamados, o una lista vacía si no hay ninguno.</returns>
+    Task<IReadOnlyList<OutboxMessage>> LeaseBatchAsync(string owner, int maxCount, Duration lease, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Anota que el mensaje se envió.
+    /// Borra los mensajes ya enviados: nadie los vuelve a leer (pendings/794).
     /// </summary>
-    /// <param name="id">El identificador del mensaje.</param>
+    /// <param name="ids">Los identificadores de los mensajes enviados.</param>
     /// <param name="cancellationToken">El token de cancelación.</param>
     /// <returns>La tarea.</returns>
-    Task MarkSentAsync(Guid id, CancellationToken cancellationToken);
+    Task DeleteSentAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken);
 
     /// <summary>
     /// Anota un envío fallido: suma el intento y lo programa para más tarde o, si se agotaron, lo deja como fallido.

@@ -16,13 +16,13 @@ public class PubSubOptionsTest
     }
 
     [Fact]
-    public void PubSubOptions_DefaultValues_OutboxEnabledAndSentKeptSevenDays()
+    public void PubSubOptions_DefaultValues_OutboxEnabledWithBatchesOfOneHundred()
     {
         // Arrange
         var options = new PubSubOptions();
 
         // Assert
-        Assert.Equal((true, 7u, 30u), (options.Outbox.Enable, options.Outbox.SentRetentionDays, options.PublishTimeoutSeconds));
+        Assert.Equal((true, 100u, 30u), (options.Outbox.Enable, options.Outbox.BatchSize, options.PublishTimeoutSeconds));
     }
 
     [Theory]
@@ -105,13 +105,13 @@ public class PubSubOptionsTest
 
     [Theory]
     [InlineData(0)]
-    [InlineData(366)]
-    public void OutboxOptions_SentRetentionDays_Invalid(uint days)
+    [InlineData(1001)]
+    public void OutboxOptions_BatchSize_Invalid(uint batchSize)
     {
         // Arrange
         var options = new OutboxOptions()
         {
-            SentRetentionDays = days
+            BatchSize = batchSize
         };
 
         // Act

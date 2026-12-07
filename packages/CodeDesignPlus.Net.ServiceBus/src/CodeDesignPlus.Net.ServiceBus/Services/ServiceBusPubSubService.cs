@@ -107,11 +107,168 @@ public class ServiceBusPubSubService : IServiceBusPubSub
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        var parentContext = this.activityService?.ExtractFromHeaders(message.Headers.ToDictionary(x => x.Key, x => (object)x.Value));
-
-        var activity = this.activityService?.StartActivity($"publish {message.Topic}", ActivityKind.Producer, parentContext);
+        var activity = this.StartOutboxActivity(message);
 
         await this.SendAsync(message.Topic, message.EventName, message.Id, message.AggregateId, Encoding.UTF8.GetBytes(message.Body), activity, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Envía mensajes de la bandeja en lotes de Service Bus, uno o varios por topic, con el identificador y el cuerpo con
+    /// que se encolaron (pendings/794).
+    /// </summary>
+    /// <remarks>
+    /// Un lote que no cabe en el tamaño que admite Service Bus se parte en varios. Si un envío falla, fallan los mensajes de
+    /// ese lote y los demás siguen; un mensaje que no cabe ni solo en un lote falla por su cuenta. Cada mensaje conserva su
+    /// span de publicación, colgado de la traza con la que se encoló.
+    /// </remarks>
+    /// <param name="messages">Los mensajes de la bandeja.</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
+    /// <returns>Los mensajes que no se enviaron, cada uno con su error; vacía si salieron todos.</returns>
+    public async Task<IReadOnlyList<OutboxSendFailure>> SendBatchAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+
+        var failures = new List<OutboxSendFailure>();
+
+        foreach (var topic in messages.GroupBy(x => x.Topic))
+        {
+            failures.AddRange(await this.SendTopicBatchAsync(topic.Key, [.. topic], cancellationToken).ConfigureAwait(false));
+        }
+
+        return failures;
+    }
+
+    /// <summary>
+    /// Envía en lotes los mensajes de un topic y devuelve los que no salieron.
+    /// </summary>
+    private async Task<List<OutboxSendFailure>> SendTopicBatchAsync(string topic, IReadOnlyList<OutboxMessage> messages, CancellationToken cancellationToken)
+    {
+        var failures = new List<OutboxSendFailure>();
+        var resolved = new HashSet<Guid>();
+        var inBatch = new List<(OutboxMessage Message, Activity Activity)>();
+        ServiceBusMessageBatch batch = null;
+
+        void Fail(OutboxMessage message, Activity activity, Exception exception)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
+            activity?.Stop();
+
+            failures.Add(new OutboxSendFailure(message, exception));
+            resolved.Add(message.Id);
+        }
+
+        async Task FlushAsync(ServiceBusSender sender)
+        {
+            try
+            {
+                await sender.SendMessagesAsync(batch, cancellationToken).ConfigureAwait(false);
+
+                foreach (var (message, activity) in inBatch)
+                {
+                    activity?.SetStatus(ActivityStatusCode.Ok);
+                    activity?.Stop();
+
+                    resolved.Add(message.Id);
+                }
+
+                this.logger.LogInformation("{Count} outbox message(s) published to {Topic}.", inBatch.Count, topic);
+            }
+            catch (Exception exception)
+            {
+                foreach (var (message, activity) in inBatch)
+                {
+                    Fail(message, activity, exception);
+                }
+            }
+
+            inBatch.Clear();
+            batch.Dispose();
+            batch = null;
+        }
+
+        try
+        {
+            await this.entityProvisioner.EnsureTopicAsync(topic, cancellationToken).ConfigureAwait(false);
+
+            var sender = this.clientProvider.GetSender(topic);
+
+            foreach (var message in messages)
+            {
+                var activity = this.StartOutboxActivity(message);
+                var body = Encoding.UTF8.GetBytes(message.Body);
+
+                AddProducerTags(activity, topic, message.EventName, message.Id, message.AggregateId);
+
+                if (body.Length > MaxMessageSizeBytes)
+                {
+                    Fail(message, activity, TooLarge(message.EventName, body.Length));
+
+                    continue;
+                }
+
+                var serviceBusMessage = this.CreateMessage(message.EventName, message.Id, body, activity);
+
+                batch ??= await sender.CreateMessageBatchAsync(cancellationToken).ConfigureAwait(false);
+
+                if (!batch.TryAddMessage(serviceBusMessage) && batch.Count > 0)
+                {
+                    // El lote está lleno: sale el que hay y el mensaje abre uno nuevo.
+                    await FlushAsync(sender).ConfigureAwait(false);
+
+                    batch = await sender.CreateMessageBatchAsync(cancellationToken).ConfigureAwait(false);
+
+                    if (!batch.TryAddMessage(serviceBusMessage))
+                    {
+                        Fail(message, activity, DoesNotFit(message.EventName, body.Length));
+
+                        continue;
+                    }
+                }
+                else if (batch.Count == 0)
+                {
+                    // Ni solo cabe: el cuerpo más las propiedades pasan del máximo del lote.
+                    Fail(message, activity, DoesNotFit(message.EventName, body.Length));
+
+                    continue;
+                }
+
+                inBatch.Add((message, activity));
+            }
+
+            if (batch is not null && batch.Count > 0)
+            {
+                await FlushAsync(sender).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception)
+        {
+            // No se pudo crear el topic, pedir el emisor o abrir un lote: lo que no salió ni falló ya, falla con este error.
+            foreach (var (message, activity) in inBatch)
+            {
+                Fail(message, activity, exception);
+            }
+
+            foreach (var message in messages.Where(x => !resolved.Contains(x.Id)))
+            {
+                Fail(message, null, exception);
+            }
+        }
+        finally
+        {
+            batch?.Dispose();
+        }
+
+        return failures;
+    }
+
+    /// <summary>
+    /// Abre el span de publicación de un mensaje de la bandeja, colgado de la traza con la que se encoló.
+    /// </summary>
+    private Activity StartOutboxActivity(OutboxMessage message)
+    {
+        var parentContext = this.activityService?.ExtractFromHeaders(message.Headers.ToDictionary(x => x.Key, x => (object)x.Value));
+
+        return this.activityService?.StartActivity($"publish {message.Topic}", ActivityKind.Producer, parentContext);
     }
 
     /// <summary>
@@ -146,12 +303,7 @@ public class ServiceBusPubSubService : IServiceBusPubSub
     /// <returns>A task that represents the asynchronous send operation.</returns>
     private async Task SendAsync(string topic, string eventName, Guid eventId, Guid aggregateId, byte[] body, Activity activity, CancellationToken cancellationToken)
     {
-        activity?.AddTag("messaging.system", "servicebus");
-        activity?.AddTag("messaging.operation.type", "publish");
-        activity?.AddTag("messaging.destination.name", topic);
-        activity?.AddTag("event.type", eventName);
-        activity?.AddTag("event.id", eventId.ToString());
-        activity?.AddTag("event.aggregate_id", aggregateId.ToString());
+        AddProducerTags(activity, topic, eventName, eventId, aggregateId);
 
         // Standard corta en 256 KB y devuelve un error generico del transporte. Se comprueba antes para que el
         // mensaje diga que evento fue y cuanto ocupaba, que es lo unico accionable.
@@ -160,29 +312,14 @@ public class ServiceBusPubSubService : IServiceBusPubSub
             activity?.SetStatus(ActivityStatusCode.Error, "Message too large");
             activity?.Stop();
 
-            throw new ServiceBusPubSubException($"The event {eventName} serializes to {body.Length} bytes and exceeds the {MaxMessageSizeBytes} bytes accepted by Azure Service Bus.");
+            throw TooLarge(eventName, body.Length);
         }
 
         try
         {
             await this.entityProvisioner.EnsureTopicAsync(topic, cancellationToken).ConfigureAwait(false);
 
-            var message = new ServiceBusMessage(body)
-            {
-                MessageId = eventId.ToString(),
-                CorrelationId = Guid.NewGuid().ToString(),
-                Subject = eventName,
-                ContentType = "application/json"
-            };
-
-            var headers = new Dictionary<string, object>();
-            this.activityService?.InjectToHeaders(activity, headers);
-
-            foreach (var header in headers)
-                message.ApplicationProperties[header.Key] = header.Value;
-
-            message.ApplicationProperties["x-cdp-business"] = this.coreOptions.Business;
-            message.ApplicationProperties["x-cdp-microservice"] = this.coreOptions.AppName;
+            var message = this.CreateMessage(eventName, eventId, body, activity);
 
             await this.clientProvider.GetSender(topic).SendMessageAsync(message, cancellationToken).ConfigureAwait(false);
 
@@ -201,6 +338,54 @@ public class ServiceBusPubSubService : IServiceBusPubSub
 
         this.logger.LogInformation("Event {TEvent} published", eventName);
     }
+
+    /// <summary>
+    /// Pone en el span de publicación el destino y la identidad del evento.
+    /// </summary>
+    private static void AddProducerTags(Activity activity, string topic, string eventName, Guid eventId, Guid aggregateId)
+    {
+        activity?.AddTag("messaging.system", "servicebus");
+        activity?.AddTag("messaging.operation.type", "publish");
+        activity?.AddTag("messaging.destination.name", topic);
+        activity?.AddTag("event.type", eventName);
+        activity?.AddTag("event.id", eventId.ToString());
+        activity?.AddTag("event.aggregate_id", aggregateId.ToString());
+    }
+
+    /// <summary>
+    /// Arma el mensaje de Service Bus de un evento serializado, con las cabeceras de la traza y del origen.
+    /// </summary>
+    private ServiceBusMessage CreateMessage(string eventName, Guid eventId, byte[] body, Activity activity)
+    {
+        var message = new ServiceBusMessage(body)
+        {
+            MessageId = eventId.ToString(),
+            CorrelationId = Guid.NewGuid().ToString(),
+            Subject = eventName,
+            ContentType = "application/json"
+        };
+
+        var headers = new Dictionary<string, object>();
+        this.activityService?.InjectToHeaders(activity, headers);
+
+        foreach (var header in headers)
+            message.ApplicationProperties[header.Key] = header.Value;
+
+        message.ApplicationProperties["x-cdp-business"] = this.coreOptions.Business;
+        message.ApplicationProperties["x-cdp-microservice"] = this.coreOptions.AppName;
+
+        return message;
+    }
+
+    /// <summary>
+    /// El error de un evento que pasa del tamaño que admite Service Bus.
+    /// </summary>
+    private static ServiceBusPubSubException TooLarge(string eventName, int length) => new($"The event {eventName} serializes to {length} bytes and exceeds the {MaxMessageSizeBytes} bytes accepted by Azure Service Bus.");
+
+    /// <summary>
+    /// El error de un evento que, con sus propiedades, no cabe solo en un lote de Service Bus.
+    /// </summary>
+    private static ServiceBusPubSubException DoesNotFit(string eventName, int length) => new($"The event {eventName} ({length} bytes) does not fit alone in an Azure Service Bus batch.");
 
     /// <summary>
     /// Subscribes to a domain event asynchronously.

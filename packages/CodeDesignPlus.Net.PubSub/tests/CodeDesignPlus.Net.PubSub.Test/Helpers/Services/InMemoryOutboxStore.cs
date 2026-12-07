@@ -3,8 +3,8 @@ using CodeDesignPlus.Net.Core.Abstractions.Outbox;
 namespace CodeDesignPlus.Net.PubSub.Test.Helpers.Services;
 
 /// <summary>
-/// Una bandeja de salida en memoria con las mismas reglas que la de Mongo: reclamo con plazo, reintento programado y
-/// fallido que no vuelve a salir.
+/// Una bandeja de salida en memoria con las mismas reglas que la de Mongo: reclamo por lotes con plazo, borrado al
+/// enviar, reintento programado y fallido que no vuelve a salir.
 /// </summary>
 public sealed class InMemoryOutboxStore : IOutboxStore
 {
@@ -30,7 +30,7 @@ public sealed class InMemoryOutboxStore : IOutboxStore
     /// </summary>
     public bool FailOnAdd { get; set; }
 
-    public Task EnsureIndexesAsync(Duration sentRetention, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task EnsureIndexesAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task AddAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken cancellationToken)
     {
@@ -52,37 +52,33 @@ public sealed class InMemoryOutboxStore : IOutboxStore
         return Task.CompletedTask;
     }
 
-    public Task<OutboxMessage?> LeaseNextAsync(string owner, Duration lease, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<OutboxMessage>> LeaseBatchAsync(string owner, int maxCount, Duration lease, CancellationToken cancellationToken)
     {
         var now = SystemClock.Instance.GetCurrentInstant();
 
         lock (this.sync)
         {
-            var entry = this.entries
+            var leased = this.entries
                 .Where(x => x.Status == "Pending" && x.NextAttemptAt <= now && (x.LockedUntil is null || x.LockedUntil < now))
-                .OrderBy(x => x.Message.CreatedAt)
-                .FirstOrDefault();
+                .OrderBy(x => x.NextAttemptAt)
+                .Take(maxCount)
+                .ToList();
 
-            if (entry is null)
+            foreach (var entry in leased)
             {
-                return Task.FromResult<OutboxMessage?>(null);
+                entry.LockedUntil = now + lease;
+                entry.LockedBy = owner;
             }
 
-            entry.LockedUntil = now + lease;
-            entry.LockedBy = owner;
-
-            return Task.FromResult<OutboxMessage?>(entry.Message with { Attempts = entry.Attempts });
+            return Task.FromResult<IReadOnlyList<OutboxMessage>>([.. leased.Select(x => x.Message with { Attempts = x.Attempts })]);
         }
     }
 
-    public Task MarkSentAsync(Guid id, CancellationToken cancellationToken)
+    public Task DeleteSentAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken)
     {
         lock (this.sync)
         {
-            var entry = this.entries.Single(x => x.Message.Id == id);
-
-            entry.Status = "Sent";
-            entry.LockedUntil = null;
+            this.entries.RemoveAll(x => ids.Contains(x.Message.Id));
         }
 
         return Task.CompletedTask;

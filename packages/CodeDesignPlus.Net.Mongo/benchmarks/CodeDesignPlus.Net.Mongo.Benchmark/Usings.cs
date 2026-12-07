@@ -1,0 +1,11 @@
+global using System.Collections.Concurrent;
+global using System.Diagnostics;
+global using System.Runtime.InteropServices;
+global using System.Text.Json;
+global using CodeDesignPlus.Net.Core.Abstractions.Outbox;
+global using CodeDesignPlus.Net.Mongo.Abstractions.Options;
+global using CodeDesignPlus.Net.Mongo.Extensions;
+global using CodeDesignPlus.Net.Mongo.Outbox;
+global using MongoDB.Bson;
+global using MongoDB.Driver;
+global using NodaTime;
