@@ -120,4 +120,49 @@ public class PubSubOptionsTest
         // Assert
         Assert.NotEmpty(results);
     }
+
+    [Fact]
+    public void OutboxOptions_DefaultValues_StatsEveryMinute()
+    {
+        // Arrange
+        var options = new OutboxOptions();
+
+        // Act
+        var interval = options.StatsIntervalSeconds;
+
+        // Assert
+        Assert.Equal(60u, interval);
+    }
+
+    [Fact]
+    public void OutboxOptions_StatsIntervalZero_ValidAndTurnsItOff()
+    {
+        // Arrange
+        var options = new OutboxOptions()
+        {
+            StatsIntervalSeconds = 0
+        };
+
+        // Act
+        var results = options.Validate();
+
+        // Assert
+        Assert.Empty(results);
+    }
+
+    [Fact]
+    public void OutboxOptions_StatsIntervalTooLong_Invalid()
+    {
+        // Arrange
+        var options = new OutboxOptions()
+        {
+            StatsIntervalSeconds = 3601
+        };
+
+        // Act
+        var results = options.Validate();
+
+        // Assert
+        Assert.NotEmpty(results);
+    }
 }

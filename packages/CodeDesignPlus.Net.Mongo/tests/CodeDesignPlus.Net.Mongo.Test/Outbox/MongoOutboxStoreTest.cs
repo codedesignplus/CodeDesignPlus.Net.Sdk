@@ -409,6 +409,106 @@ public class MongoOutboxStoreTest
         Assert.Equal((true, false), (plan.Contains(MongoOutboxStore.PendingIndexName), plan.Contains("\"SORT\"")));
     }
 
+    [Fact]
+    public async Task GetStatsAsync_EmptyOutbox_ReturnsZerosAndNoOldest()
+    {
+        // Act
+        var stats = await this.store.GetStatsAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new OutboxStats(0, null, 0), stats);
+    }
+
+    [Fact]
+    public async Task GetStatsAsync_PendingAndExhausted_CountsEachByItsStatus()
+    {
+        // Arrange: tres pendientes, uno de ellos reclamado por una réplica, y dos agotados.
+        var messages = Enumerable.Range(0, 5).Select(_ => NewMessage()).ToList();
+
+        await this.store.AddAsync(messages, CancellationToken.None);
+        await this.store.MarkFailedAsync(messages[0].Id, "Service Bus is down.", null, CancellationToken.None);
+        await this.store.MarkFailedAsync(messages[1].Id, "Service Bus is down.", null, CancellationToken.None);
+        await this.store.LeaseBatchAsync("replica-a", 1, Lease, CancellationToken.None);
+
+        // Act
+        var stats = await this.store.GetStatsAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal((3L, 2L), (stats.Pending, stats.Failed));
+    }
+
+    [Fact]
+    public async Task GetStatsAsync_RetriedAndExhaustedMessages_ReturnsTheOldestPendingByCreation()
+    {
+        // Arrange: el más viejo de todos agotó sus intentos y no cuenta; el pendiente más viejo espera un reintento, así
+        // que el siguiente en salir (por NextAttemptAt) es otro.
+        var now = Instant.FromUnixTimeSeconds(SystemClock.Instance.GetCurrentInstant().ToUnixTimeSeconds());
+        var exhausted = NewMessage(now - Duration.FromHours(3));
+        var retried = NewMessage(now - Duration.FromHours(2));
+        var newer = NewMessage(now - Duration.FromHours(1));
+
+        await this.store.AddAsync([newer, exhausted, retried], CancellationToken.None);
+        await this.store.MarkFailedAsync(exhausted.Id, "Service Bus is down.", null, CancellationToken.None);
+        await this.store.MarkFailedAsync(retried.Id, "Service Bus is down.", now + Duration.FromMinutes(10), CancellationToken.None);
+
+        // Act
+        var stats = await this.store.GetStatsAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(new OutboxStats(2, retried.CreatedAt, 1), stats);
+    }
+
+    [Theory]
+    [InlineData("Pending")]
+    [InlineData("Failed")]
+    public async Task GetStatsAsync_CountByStatus_UsesThePendingIndex(string status)
+    {
+        // Arrange
+        await this.store.EnsureIndexesAsync(CancellationToken.None);
+        await this.store.AddAsync([.. Enumerable.Range(0, 50).Select(_ => NewMessage())], CancellationToken.None);
+
+        var explain = new BsonDocument
+        {
+            { "explain", new BsonDocument { { "count", MongoOutboxStore.CollectionName }, { "query", new BsonDocument("Status", status) } } },
+            { "verbosity", "queryPlanner" }
+        };
+
+        // Act
+        var plan = (await this.collection.Database.RunCommandAsync<BsonDocument>(explain))["queryPlanner"]["winningPlan"].ToJson();
+
+        // Assert
+        Assert.Equal((true, false), (plan.Contains(MongoOutboxStore.PendingIndexName), plan.Contains("COLLSCAN")));
+    }
+
+    [Fact]
+    public async Task GetStatsAsync_OldestPending_ReadsOnlyThePendingIndexWithoutTheDocuments()
+    {
+        // Arrange
+        await this.store.EnsureIndexesAsync(CancellationToken.None);
+        await this.store.AddAsync([.. Enumerable.Range(0, 50).Select(_ => NewMessage())], CancellationToken.None);
+
+        var explain = new BsonDocument
+        {
+            {
+                "explain", new BsonDocument
+                {
+                    { "find", MongoOutboxStore.CollectionName },
+                    { "filter", new BsonDocument("Status", "Pending") },
+                    { "sort", new BsonDocument("CreatedAt", 1) },
+                    { "projection", new BsonDocument { { "CreatedAt", 1 }, { "_id", 0 } } },
+                    { "limit", 1 }
+                }
+            },
+            { "verbosity", "queryPlanner" }
+        };
+
+        // Act
+        var plan = (await this.collection.Database.RunCommandAsync<BsonDocument>(explain))["queryPlanner"]["winningPlan"].ToJson();
+
+        // Assert
+        Assert.Equal((true, false, false), (plan.Contains(MongoOutboxStore.PendingIndexName), plan.Contains("COLLSCAN"), plan.Contains("\"FETCH\"")));
+    }
+
     private static OutboxMessage NewMessage(Instant? createdAt = null)
     {
         return new OutboxMessage(Guid.NewGuid(), "codedesignplus.ms-test.v1.client.created", "ClientCreatedDomainEvent", Guid.NewGuid(), "{\"Name\":\"Code\"}", new Dictionary<string, string> { ["traceparent"] = "value" }, createdAt ?? SystemClock.Instance.GetCurrentInstant(), 0);

@@ -55,4 +55,13 @@ public class OutboxOptions
     /// </remarks>
     [Range(1, 1000)]
     public uint BatchSize { get; set; } = 100;
+    /// <summary>
+    /// Cada cuántos segundos se lee el estado de la bandeja para publicarlo como métrica (pendings/794). Cero lo apaga.
+    /// </summary>
+    /// <remarks>
+    /// Las métricas <c>codedesignplus.outbox.*</c> devuelven lo que dejó la última lectura: el colector de métricas no toca
+    /// la base. Cada réplica lee la misma bandeja, así que todas reportan la misma cifra.
+    /// </remarks>
+    [Range(0, 3600)]
+    public uint StatsIntervalSeconds { get; set; } = 60;
 }

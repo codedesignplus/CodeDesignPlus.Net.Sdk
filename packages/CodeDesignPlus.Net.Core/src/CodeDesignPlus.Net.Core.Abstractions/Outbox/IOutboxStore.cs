@@ -56,4 +56,16 @@ public interface IOutboxStore
     /// <param name="cancellationToken">El token de cancelación.</param>
     /// <returns>La tarea.</returns>
     Task MarkFailedAsync(Guid id, string error, Instant? nextAttemptAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Lee cómo está la bandeja: cuántos pendientes hay, cuándo se encoló el más viejo y cuántos agotaron sus intentos
+    /// (pendings/794).
+    /// </summary>
+    /// <remarks>
+    /// Solo lee, y corre cada pocos segundos en cada réplica: tiene que resolverse con el índice de los pendientes, sin
+    /// recorrer la colección.
+    /// </remarks>
+    /// <param name="cancellationToken">El token de cancelación.</param>
+    /// <returns>El estado de la bandeja.</returns>
+    Task<OutboxStats> GetStatsAsync(CancellationToken cancellationToken);
 }

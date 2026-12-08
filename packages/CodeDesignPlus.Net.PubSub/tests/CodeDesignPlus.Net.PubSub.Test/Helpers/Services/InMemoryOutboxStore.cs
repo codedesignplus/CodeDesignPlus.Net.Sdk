@@ -108,6 +108,27 @@ public sealed class InMemoryOutboxStore : IOutboxStore
     }
 
     /// <summary>
+    /// Si se le pide, falla al leer el estado.
+    /// </summary>
+    public bool FailOnStats { get; set; }
+
+    public Task<OutboxStats> GetStatsAsync(CancellationToken cancellationToken)
+    {
+        if (this.FailOnStats)
+        {
+            throw new InvalidOperationException("The outbox is down.");
+        }
+
+        lock (this.sync)
+        {
+            var pending = this.entries.Where(x => x.Status == "Pending").ToList();
+            Instant? oldest = pending.Count == 0 ? null : pending.Min(x => x.Message.CreatedAt);
+
+            return Task.FromResult(new OutboxStats(pending.Count, oldest, this.entries.Count(x => x.Status == "Failed")));
+        }
+    }
+
+    /// <summary>
     /// Un mensaje de la bandeja con su estado.
     /// </summary>
     public sealed class Entry

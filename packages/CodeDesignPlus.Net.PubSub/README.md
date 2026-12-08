@@ -15,6 +15,7 @@
 - [About The Project](#about-the-project)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Métricas de la bandeja de salida](#métricas-de-la-bandeja-de-salida)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
@@ -37,6 +38,30 @@ dotnet add package CodeDesignPlus.Net.PubSub
 
 ## Usage
 For more information regarding the library, you can visit our documentation at [CodeDesignPlus Doc](https://doc.codedesignplus.com)
+
+## Métricas de la bandeja de salida
+
+Con la bandeja activa (`PubSub:Outbox:Enable`) y un `IOutboxStore` registrado (lo trae `AddMongo`), cada réplica lee
+cada `PubSub:Outbox:StatsIntervalSeconds` segundos (60 por defecto; `0` lo apaga) cómo está la bandeja y lo publica en el
+medidor `CodeDesignPlus.Net.PubSub`, que `CodeDesignPlus.Net.Observability` ya exporta por OpenTelemetry:
+
+| Métrica | Tipo | Unidad | Qué mide |
+|---|---|---|---|
+| `codedesignplus.outbox.pending` | gauge | `{event}` | Mensajes en `Pending`: esperan su primer envío o un reintento, reclamados o no |
+| `codedesignplus.outbox.oldest_pending_age` | gauge | `s` | Segundos desde que se encoló (`CreatedAt`) el pendiente más viejo; `0` si no hay |
+| `codedesignplus.outbox.failed` | gauge | `{event}` | Mensajes en `Failed`: agotaron `MaxAttempts` y ya no se reintentan |
+| `codedesignplus.pubsub.events.skipped` | counter | `{event}` | Eventos que no se publicaron porque su topic no tiene suscripciones; atributo `messaging.destination.name` |
+
+- Las métricas de la bandeja no llevan atributos propios: el micro lo identifica el recurso, `service.name`, que
+  `CodeDesignPlus.Net.Observability` arma como `{AppName}-{TypeEntryPoint}` (por ejemplo `ms-commonareas-rest` y
+  `ms-commonareas-worker`).
+- **Quien recoge las métricas no consulta la base**: recibe lo que dejó la última lectura. Si una lectura falla, se
+  registra un aviso (`Could not read the outbox stats`) y las métricas conservan los valores anteriores.
+- Las métricas aparecen con la primera lectura, un intervalo después de arrancar: un proceso sin bandeja no reporta ceros.
+- Cada réplica de cada entrypoint (rest, worker, gRPC) lee la misma colección y reporta la misma cifra: en una alerta,
+  agregar con `max`, no con `sum`. Agrupada por `service.name`, una bandeja atrasada aparece una vez por entrypoint.
+- La lectura son dos conteos por `Status` y la búsqueda del pendiente más viejo (con pendientes), todo por el índice
+  `Status_NextAttemptAt_CreatedAt`. Su costo crece con los pendientes, no con la colección.
 
 ## Sincronización inicial de proyecciones (fotos)
 

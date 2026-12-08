@@ -92,6 +92,7 @@ builder.Services.AddServiceBus<Program>(builder.Configuration);
 | `Outbox:Enable` | `true` | Publicar es escribir en la colección `Outbox` del micro; un despachador lo envía |
 | `Outbox:MaxAttempts` | `20` | Envíos fallidos antes de dejar el mensaje en `Failed` |
 | `Outbox:BatchSize` | `100` | Mensajes que el despachador reclama y envía de una vez |
+| `Outbox:StatsIntervalSeconds` | `60` | Cada cuánto se lee la bandeja para las métricas `codedesignplus.outbox.*` (ver el README de PubSub); `0` las apaga |
 
 ## Bandeja de salida
 
