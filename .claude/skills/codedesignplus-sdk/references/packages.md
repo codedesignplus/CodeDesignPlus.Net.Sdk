@@ -331,6 +331,7 @@ Serilog + OTel log exporter.
 - `Enable` (bool)
 - `OTelEndpoint` (string, URL)
 - `Level` (string, e.g. `Information`, `Debug`)
+- `BatchSizeLimit` (int, 1–1000, default 200): log events per OTLP batch; keeps a burst of exceptions under the gRPC receiver limit
 
 **Register:** `services.AddLogger(configuration)` (or `builder.Host.UseLogger()` for early-stage logging).
 
