@@ -41,6 +41,19 @@ public static class PubSubMetrics
         description: "Events not published because their topic has no subscribers.");
 
     /// <summary>
+    /// Las veces que la lista de destinos dijo que uno no tenía suscriptores y el destino, consultado solo, sí los tenía
+    /// (pendings/794).
+    /// </summary>
+    /// <remarks>
+    /// Cada una es un evento que, sin la confirmación, se habría descartado en silencio. Si sube, la lista del broker no es
+    /// de fiar para ese destino.
+    /// </remarks>
+    public static readonly Counter<long> SubscriberIndexContradicted = Meter.CreateCounter<long>(
+        "codedesignplus.pubsub.subscriber_index.contradicted",
+        unit: "{topic}",
+        description: "Times the topic list reported no subscribers and the topic itself had some.");
+
+    /// <summary>
     /// Guarda la última lectura de la bandeja de salida, la que devolverán sus métricas, y la primera vez crea las métricas
     /// (pendings/794).
     /// </summary>

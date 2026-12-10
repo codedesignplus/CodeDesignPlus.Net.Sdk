@@ -110,7 +110,9 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
     /// <remarks>
     /// Service Bus descarta lo que llega a un topic sin suscripciones; publicarlo solo carga la bandeja de salida y la base
     /// del micro (pendings/794). La lista de topics con suscriptores se consulta al arrancar, antes de que el micro se declare
-    /// listo, y se refresca cada <see cref="SubscriberIndexRefreshSeconds"/>. Si la consulta falla, se publica todo.
+    /// listo, y se refresca cada <see cref="SubscriberIndexRefreshSeconds"/>. Si la consulta falla, se publica todo. Un topic
+    /// que la lista no trae se publica, y uno que trae sin suscripciones se confirma consultándolo solo antes de descartar su
+    /// evento (<see cref="SubscriberIndexConfirmTimeoutMs"/>).
     /// </remarks>
     public bool SkipTopicsWithoutSubscribers { get; set; } = true;
 
@@ -129,6 +131,29 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
     /// </summary>
     [Range(1, 300)]
     public int SubscriberIndexTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets the time limit, in milliseconds, of the query that confirms, topic by topic, that a topic has no subscriptions.
+    /// </summary>
+    /// <remarks>
+    /// La lista de topics a veces trae cero suscripciones en topics que sí las tienen (pendings/794), así que un cero se
+    /// confirma consultando el topic solo antes de descartar su evento. Esa espera la paga la publicación, una vez por topic
+    /// y réplica mientras dura <see cref="SubscriberIndexConfirmedZeroSeconds"/>. Si la confirmación falla o no llega a
+    /// tiempo, el evento se publica.
+    /// </remarks>
+    [Range(100, 30000)]
+    public int SubscriberIndexConfirmTimeoutMs { get; set; } = 2000;
+
+    /// <summary>
+    /// Gets or sets how long, in seconds, a confirmed absence of subscriptions is trusted before it is confirmed again.
+    /// </summary>
+    /// <remarks>
+    /// Mientras dura, los eventos de ese topic no se publican sin volver a preguntar. Es lo que tarda, como mucho, un
+    /// consumidor nuevo en empezar a recibir si la lista sigue diciendo cero; si la lista ya trae sus suscripciones, el
+    /// siguiente refresco (<see cref="SubscriberIndexRefreshSeconds"/>) borra el cero antes.
+    /// </remarks>
+    [Range(30, 3600)]
+    public int SubscriberIndexConfirmedZeroSeconds { get; set; } = 300;
 
     /// <summary>
     /// Determines whether the specified object is valid.
@@ -157,6 +182,8 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
         Validator.TryValidateProperty(this.MessageTimeToLiveHours, new ValidationContext(this, null, null) { MemberName = nameof(this.MessageTimeToLiveHours) }, results);
         Validator.TryValidateProperty(this.SubscriberIndexRefreshSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.SubscriberIndexRefreshSeconds) }, results);
         Validator.TryValidateProperty(this.SubscriberIndexTimeoutSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.SubscriberIndexTimeoutSeconds) }, results);
+        Validator.TryValidateProperty(this.SubscriberIndexConfirmTimeoutMs, new ValidationContext(this, null, null) { MemberName = nameof(this.SubscriberIndexConfirmTimeoutMs) }, results);
+        Validator.TryValidateProperty(this.SubscriberIndexConfirmedZeroSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.SubscriberIndexConfirmedZeroSeconds) }, results);
 
         if (this.RetryIntervalMs > this.MaxRetryIntervalMs)
             results.Add(new ValidationResult(

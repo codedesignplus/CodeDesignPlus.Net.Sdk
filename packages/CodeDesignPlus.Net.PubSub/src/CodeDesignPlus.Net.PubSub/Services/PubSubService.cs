@@ -83,7 +83,7 @@ public class PubSubService : IPubSub
     {
         ArgumentNullException.ThrowIfNull(@event);
 
-        @event = this.WithoutUnsubscribed(@event);
+        @event = await this.WithoutUnsubscribedAsync(@event).ConfigureAwait(false);
 
         if (@event.Count == 0)
         {
@@ -117,9 +117,9 @@ public class PubSubService : IPubSub
     /// </summary>
     /// <remarks>
     /// Los de las instantáneas salen siempre. Quien pide una acaba de crear su suscripción, y el índice puede no saberlo
-    /// todavía.
+    /// todavía. La pregunta al índice no lleva el token de quien publica, por lo mismo que el encolado (ver la clase).
     /// </remarks>
-    private IReadOnlyList<IDomainEvent> WithoutUnsubscribed(IReadOnlyList<IDomainEvent> events)
+    private async ValueTask<IReadOnlyList<IDomainEvent>> WithoutUnsubscribedAsync(IReadOnlyList<IDomainEvent> events)
     {
         if (this.subscriberIndex is null || events.Count == 0)
         {
@@ -141,7 +141,7 @@ public class PubSubService : IPubSub
 
             var topic = this.domainEventResolver.GetKeyDomainEvent(@event.GetType());
 
-            if (this.subscriberIndex.HasSubscribers(topic))
+            if (await this.subscriberIndex.HasSubscribersAsync(topic, CancellationToken.None).ConfigureAwait(false))
             {
                 deliverable?.Add(@event);
 

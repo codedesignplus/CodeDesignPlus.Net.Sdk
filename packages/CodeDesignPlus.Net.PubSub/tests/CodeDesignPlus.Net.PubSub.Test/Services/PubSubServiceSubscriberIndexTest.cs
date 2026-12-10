@@ -32,7 +32,7 @@ public class PubSubServiceSubscriberIndexTest
     public async Task PublishAsync_TopicWithoutSubscribers_DoesNotEnqueue()
     {
         // Arrange
-        this.indexMock.Setup(x => x.HasSubscribers(EventTopic)).Returns(false);
+        this.indexMock.Setup(x => x.HasSubscribersAsync(EventTopic, It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var pubSub = this.Create(outboxEnabled: true);
 
         // Act
@@ -48,7 +48,7 @@ public class PubSubServiceSubscriberIndexTest
     public async Task PublishAsync_TopicWithoutSubscribersAndNoOutbox_DoesNotSend()
     {
         // Arrange
-        this.indexMock.Setup(x => x.HasSubscribers(EventTopic)).Returns(false);
+        this.indexMock.Setup(x => x.HasSubscribersAsync(EventTopic, It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var pubSub = this.Create(outboxEnabled: false);
 
         // Act
@@ -62,7 +62,7 @@ public class PubSubServiceSubscriberIndexTest
     public async Task PublishAsync_TopicWithSubscribers_Enqueues()
     {
         // Arrange
-        this.indexMock.Setup(x => x.HasSubscribers(EventTopic)).Returns(true);
+        this.indexMock.Setup(x => x.HasSubscribersAsync(EventTopic, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var pubSub = this.Create(outboxEnabled: true);
         var @event = NewEvent();
 
@@ -78,7 +78,7 @@ public class PubSubServiceSubscriberIndexTest
     public async Task PublishAsync_SnapshotWithoutSubscribers_StillEnqueues()
     {
         // Arrange: whoever asks for a snapshot has just created its subscription and the index may not know it yet.
-        this.indexMock.Setup(x => x.HasSubscribers(It.IsAny<string>())).Returns(false);
+        this.indexMock.Setup(x => x.HasSubscribersAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var pubSub = this.Create(outboxEnabled: true);
         var snapshot = new UserSnapshotDomainEvent(Guid.NewGuid(), "Code", Guid.NewGuid());
 
@@ -87,14 +87,14 @@ public class PubSubServiceSubscriberIndexTest
 
         // Assert
         Assert.Equal(snapshot.EventId, Assert.Single(this.store.Entries).Message.Id);
-        this.indexMock.Verify(x => x.HasSubscribers(It.IsAny<string>()), Times.Never);
+        this.indexMock.Verify(x => x.HasSubscribersAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task PublishAsync_MixedList_EnqueuesOnlyTheSubscribedInOrder()
     {
         // Arrange
-        this.indexMock.Setup(x => x.HasSubscribers(EventTopic)).Returns(false);
+        this.indexMock.Setup(x => x.HasSubscribersAsync(EventTopic, It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var pubSub = this.Create(outboxEnabled: true);
         var first = new UserSnapshotDomainEvent(Guid.NewGuid(), "First", Guid.NewGuid());
         var skipped = NewEvent();
@@ -111,7 +111,7 @@ public class PubSubServiceSubscriberIndexTest
     public async Task PublishAsync_EveryTopicWithSubscribers_KeepsTheSameList()
     {
         // Arrange
-        this.indexMock.Setup(x => x.HasSubscribers(EventTopic)).Returns(true);
+        this.indexMock.Setup(x => x.HasSubscribersAsync(EventTopic, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var pubSub = this.Create(outboxEnabled: false);
         IReadOnlyList<IDomainEvent> events = [NewEvent(), NewEvent()];
 
