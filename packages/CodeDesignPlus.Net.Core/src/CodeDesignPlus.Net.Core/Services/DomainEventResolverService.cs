@@ -28,7 +28,7 @@ public class DomainEventResolverService : IDomainEventResolver
         this.coreOptions = options.Value;
 
         var types = AppDomain.CurrentDomain.GetAssemblies()
-            .SelectManyTypesSafely()
+            .GetLoadableTypes()
             .Where(x => typeof(DomainEvent).IsAssignableFrom(x) && !x.IsAbstract);
 
         foreach (var type in types)

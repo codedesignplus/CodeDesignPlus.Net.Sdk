@@ -4,6 +4,7 @@
     "9400": "O cabeçalho X-Tenant não é um identificador válido.",
     "9401": "O condomínio indicado não existe.",
     "9402": "A licença do condomínio venceu: está em modo somente leitura. Renove-a em Configurações › Organização.",
-    "9403": "Licença vencida"
+    "9403": "Licença vencida",
+    "9404": "O condomínio não tem fuso horário: nem a sua cidade nem o seu país têm um. Configure-o em Localizações."
   }
 }

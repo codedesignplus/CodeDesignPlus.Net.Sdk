@@ -18,6 +18,7 @@ public class PubSubService : IPubSub
     private readonly ILogger<PubSubService> logger;
     private readonly IOutboxStore outboxStore;
     private readonly IActivityService activityService;
+    private readonly ITopicSubscriberIndex subscriberIndex;
     private readonly bool useOutbox;
 
     /// <summary>
@@ -31,8 +32,9 @@ public class PubSubService : IPubSub
     /// <param name="outboxStore">La bandeja de salida, si hay una registrada.</param>
     /// <param name="outboxTransport">El transporte que envía lo encolado, si el registrado sabe hacerlo.</param>
     /// <param name="activityService">The activity service for distributed tracing (optional).</param>
+    /// <param name="subscriberIndex">Qué destinos tienen suscriptores, si el transporte lo sabe; sin él se publica todo.</param>
     /// <exception cref="ArgumentNullException">Thrown when any of the required parameters are null.</exception>
-    public PubSubService(IMessage message, IOptions<PubSubOptions> options, IDomainEventResolver domainEventResolver, IOutboxSignal outboxSignal, ILogger<PubSubService> logger, IOutboxStore outboxStore = null, IOutboxTransport outboxTransport = null, IActivityService activityService = null)
+    public PubSubService(IMessage message, IOptions<PubSubOptions> options, IDomainEventResolver domainEventResolver, IOutboxSignal outboxSignal, ILogger<PubSubService> logger, IOutboxStore outboxStore = null, IOutboxTransport outboxTransport = null, IActivityService activityService = null, ITopicSubscriberIndex subscriberIndex = null)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(options);
@@ -47,6 +49,7 @@ public class PubSubService : IPubSub
         this.logger = logger;
         this.outboxStore = outboxStore;
         this.activityService = activityService;
+        this.subscriberIndex = subscriberIndex;
         this.useOutbox = this.options.Outbox.Enable && outboxStore is not null && outboxTransport is not null;
 
         if (this.options.Outbox.Enable && !this.useOutbox)
@@ -80,6 +83,8 @@ public class PubSubService : IPubSub
     {
         ArgumentNullException.ThrowIfNull(@event);
 
+        @event = await this.WithoutUnsubscribedAsync(@event).ConfigureAwait(false);
+
         if (@event.Count == 0)
         {
             return;
@@ -105,6 +110,59 @@ public class PubSubService : IPubSub
             await this.PublishDirectlyAsync(@event).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Quita los eventos cuyo destino no tiene suscriptores: el broker los descartaría, y escribirlos en la bandeja solo
+    /// carga la base (pendings/794).
+    /// </summary>
+    /// <remarks>
+    /// Los de las instantáneas salen siempre. Quien pide una acaba de crear su suscripción, y el índice puede no saberlo
+    /// todavía. La pregunta al índice no lleva el token de quien publica, por lo mismo que el encolado (ver la clase).
+    /// </remarks>
+    private async ValueTask<IReadOnlyList<IDomainEvent>> WithoutUnsubscribedAsync(IReadOnlyList<IDomainEvent> events)
+    {
+        if (this.subscriberIndex is null || events.Count == 0)
+        {
+            return events;
+        }
+
+        List<IDomainEvent> deliverable = null;
+
+        for (var i = 0; i < events.Count; i++)
+        {
+            var @event = events[i];
+
+            if (IsSnapshotEvent(@event))
+            {
+                deliverable?.Add(@event);
+
+                continue;
+            }
+
+            var topic = this.domainEventResolver.GetKeyDomainEvent(@event.GetType());
+
+            if (await this.subscriberIndex.HasSubscribersAsync(topic, CancellationToken.None).ConfigureAwait(false))
+            {
+                deliverable?.Add(@event);
+
+                continue;
+            }
+
+            // La lista se copia solo cuando hay algo que quitar: en el caso común no se reserva nada.
+            deliverable ??= [.. events.Take(i)];
+
+            PubSubMetrics.EventsSkipped.Add(1, new KeyValuePair<string, object>("messaging.destination.name", topic));
+
+            this.logger.LogDebug("Event {Event} not published: topic {Topic} has no subscribers.", @event.GetType().Name, topic);
+        }
+
+        return deliverable ?? events;
+    }
+
+    /// <summary>
+    /// Dice si el evento es parte del intercambio de instantáneas.
+    /// </summary>
+    private static bool IsSnapshotEvent(IDomainEvent @event) => @event is SnapshotDomainEvent or SnapshotRequestedDomainEvent or SnapshotCompletedDomainEvent;
 
     /// <summary>
     /// Serializa los eventos, los escribe en la bandeja y avisa al despachador.

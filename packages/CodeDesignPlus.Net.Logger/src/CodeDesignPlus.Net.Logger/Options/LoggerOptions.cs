@@ -27,6 +27,16 @@ public class LoggerOptions : IValidatableObject
     public string Level { get; set; } = null!;
 
     /// <summary>
+    /// Gets or sets the maximum number of log events sent to the OpenTelemetry endpoint in a single batch.
+    /// </summary>
+    /// <remarks>
+    /// An event with an exception and its stack trace weighs several KB, so a batch of 1,000 events can exceed
+    /// the maximum message size of the OTLP gRPC receiver and be rejected with <c>ResourceExhausted</c>.
+    /// </remarks>
+    [Range(1, 1000)]
+    public int BatchSizeLimit { get; set; } = 200;
+
+    /// <summary>
     /// Validates the properties of the LoggerOptions.
     /// </summary>
     /// <param name="validationContext">The context information about the validation operation.</param>
@@ -36,7 +46,10 @@ public class LoggerOptions : IValidatableObject
         var results = new List<ValidationResult>();
 
         if (Enable)
+        {
             Validator.TryValidateProperty(OTelEndpoint, new ValidationContext(this) { MemberName = nameof(OTelEndpoint) }, results);
+            Validator.TryValidateProperty(BatchSizeLimit, new ValidationContext(this) { MemberName = nameof(BatchSizeLimit) }, results);
+        }
 
         return results;
     }

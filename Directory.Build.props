@@ -1,0 +1,6 @@
+<Project>
+  <!-- Common settings for every project in the SDK. A project can still override any of them. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>

@@ -1,3 +1,4 @@
+using CodeDesignPlus.Net.Core.Extensions;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -45,7 +46,7 @@ public static class FluentExtensions
     {
         var validator = AppDomain.CurrentDomain
                    .GetAssemblies()
-                   .SelectMany(x => x.GetTypes())
+                   .GetLoadableTypes()
                    .FirstOrDefault(type => type.BaseType?.IsGenericType == true && type.BaseType.GetGenericTypeDefinition() == typeof(AbstractValidator<>));
 
         ArgumentNullException.ThrowIfNull(validator);

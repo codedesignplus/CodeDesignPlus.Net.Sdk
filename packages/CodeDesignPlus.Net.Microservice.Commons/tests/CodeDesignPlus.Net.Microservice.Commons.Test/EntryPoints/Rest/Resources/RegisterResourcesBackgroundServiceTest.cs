@@ -80,8 +80,9 @@ public class RegisterResourcesBackgroundServiceTest
             this.resourcesOptions
         );
 
-        // Act
+        // Act: since .NET 10 ExecuteAsync runs on its own task, so wait for it to finish.
         await backgroundService.StartAsync(CancellationToken.None);
+        await backgroundService.ExecuteTask!;
 
         // Assert
         Assert.True(healtCheck.RegisterResourcesCompleted);

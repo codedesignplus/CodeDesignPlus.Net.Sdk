@@ -23,4 +23,13 @@ public static class TenantCacheKeys
     /// <param name="tenantId">The tenant identifier.</param>
     /// <returns>The key of the snapshot.</returns>
     public static string Snapshot(Guid tenantId) => $"{Prefix}Tenant:{tenantId}";
+
+    /// <summary>
+    /// Builds the key that marks a once-a-day job as done for a tenant on its local date.
+    /// </summary>
+    /// <param name="jobId">The identifier of the job.</param>
+    /// <param name="tenantId">The tenant identifier.</param>
+    /// <param name="localDate">The local date, in ISO format.</param>
+    /// <returns>The key of the mark.</returns>
+    public static string LocalDailyRun(string jobId, Guid tenantId, string localDate) => $"{Prefix}LocalDailyRun:{jobId}:{tenantId}:{localDate}";
 }

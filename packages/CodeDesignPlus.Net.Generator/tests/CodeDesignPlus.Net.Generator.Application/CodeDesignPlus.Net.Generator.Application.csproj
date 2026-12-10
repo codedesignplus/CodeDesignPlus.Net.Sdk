@@ -1,11 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\CodeDesignPlus.Net.Generator\CodeDesignPlus.Net.Generator.csproj" />
+    <ProjectReference Include="..\..\src\CodeDesignPlus.Net.Generator.Attributes\CodeDesignPlus.Net.Generator.Attributes.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <SonarQubeExclude>true</SonarQubeExclude> 

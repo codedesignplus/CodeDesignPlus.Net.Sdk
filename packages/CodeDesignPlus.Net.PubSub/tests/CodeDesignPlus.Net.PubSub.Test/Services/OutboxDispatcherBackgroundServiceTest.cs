@@ -8,13 +8,16 @@ using Moq;
 namespace CodeDesignPlus.Net.PubSub.Test.Services;
 
 /// <summary>
-/// El despachador envía lo encolado, reintenta lo que falla con espera creciente y deja a la vista lo que agota sus
-/// intentos, sin descartarlo (pendings/245).
+/// El despachador reclama por lotes, envía en un solo envío lo del mismo destino, borra lo enviado, reintenta lo que
+/// falla con espera creciente y deja a la vista lo que agota sus intentos, sin descartarlo (pendings/245 y 794).
 /// </summary>
 public class OutboxDispatcherBackgroundServiceTest
 {
+    private const string Topic = "codedesignplus.xunit-pub-sub.v1.user.created";
+
+    private const string OtherTopic = "codedesignplus.xunit-pub-sub.v1.user.deleted";
+
     private readonly InMemoryOutboxStore store = new();
-    private readonly Mock<IOutboxTransport> transportMock = new();
     private readonly ListLogger<OutboxDispatcherBackgroundService> logger = new();
     private readonly PubSubOptions options = new();
 
@@ -23,30 +26,146 @@ public class OutboxDispatcherBackgroundServiceTest
     {
         // Arrange
         var message = NewMessage();
-        var sent = new List<OutboxMessage>();
+        var transport = new SingleSendTransport();
 
         await this.store.AddAsync([message], CancellationToken.None);
 
-        this.transportMock.Setup(x => x.SendAsync(Capture.In(sent), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-
         // Act
-        await this.Create().DispatchPendingAsync(CancellationToken.None);
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal((message.Id, message.Body), (Assert.Single(sent).Id, sent[0].Body));
+        var sent = Assert.Single(transport.Sent);
+
+        Assert.Equal((message.Id, message.Body), (sent.Id, sent.Body));
     }
 
     [Fact]
-    public async Task DispatchPendingAsync_Sent_MarksItAsSent()
+    public async Task DispatchPendingAsync_Sent_DeletesIt()
     {
         // Arrange
-        await this.store.AddAsync([NewMessage()], CancellationToken.None);
+        await this.store.AddAsync([NewMessage(), NewMessage()], CancellationToken.None);
 
         // Act
-        await this.Create().DispatchPendingAsync(CancellationToken.None);
+        await this.Create(new SingleSendTransport()).DispatchPendingAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal("Sent", Assert.Single(this.store.Entries).Status);
+        Assert.Empty(this.store.Entries);
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_TransportWithoutBatch_SendsOneByOneInOrder()
+    {
+        // Arrange
+        var messages = Enumerable.Range(0, 5).Select(i => NewMessage(createdAt: SystemClock.Instance.GetCurrentInstant() - Duration.FromSeconds(10 - i))).ToList();
+        var transport = new SingleSendTransport();
+
+        await this.store.AddAsync(messages, CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(messages.Select(x => x.Id), transport.Sent.Select(x => x.Id));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_TransportWithoutBatchOneFails_TheOthersStillLeave()
+    {
+        // Arrange
+        var failing = NewMessage();
+        var transport = new SingleSendTransport(x => x.Id == failing.Id ? Task.FromException(new InvalidOperationException("Service Bus is down.")) : Task.CompletedTask);
+
+        await this.store.AddAsync([NewMessage(), failing, NewMessage()], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(this.store.Entries);
+
+        Assert.Equal((failing.Id, 1), (entry.Message.Id, entry.Attempts));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_BatchTransport_SendsOneBatchPerTopic()
+    {
+        // Arrange
+        var transport = new BatchSendTransport();
+
+        await this.store.AddAsync([NewMessage(Topic), NewMessage(OtherTopic), NewMessage(Topic), NewMessage(OtherTopic)], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal([(Topic, 2), (OtherTopic, 2)], transport.Batches.Select(x => (x.Select(y => y.Topic).Distinct().Single(), x.Count)).OrderBy(x => x.Item1 == OtherTopic));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_MoreThanTheBatchSize_ClaimsAtMostTheBatchSizeAtATime()
+    {
+        // Arrange
+        this.options.Outbox.BatchSize = 10;
+
+        var transport = new BatchSendTransport();
+
+        await this.store.AddAsync(Enumerable.Range(0, 25).Select(_ => NewMessage()).ToList(), CancellationToken.None);
+
+        // Act
+        var count = await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal((25, "10,10,5"), (count, string.Join(",", transport.Batches.Select(x => x.Count))));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_BatchPartiallyFails_OnlyTheFailedOnesCountAnAttempt()
+    {
+        // Arrange
+        var failing = NewMessage();
+        var transport = new BatchSendTransport(batch => Task.FromResult<IReadOnlyList<OutboxSendFailure>>([.. batch.Where(x => x.Id == failing.Id).Select(x => new OutboxSendFailure(x, new InvalidOperationException("Too large.")))]));
+
+        await this.store.AddAsync([NewMessage(), failing, NewMessage()], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(this.store.Entries);
+
+        Assert.Equal((failing.Id, "Pending", 1, "Too large."), (entry.Message.Id, entry.Status, entry.Attempts, entry.LastError));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_BatchThrows_EveryMessageOfTheTopicIsRetriedLater()
+    {
+        // Arrange
+        var transport = new BatchSendTransport(_ => throw new InvalidOperationException("Service Bus is down."));
+        var before = SystemClock.Instance.GetCurrentInstant();
+
+        await this.store.AddAsync([NewMessage(), NewMessage()], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        Assert.All(this.store.Entries, x => Assert.Equal(("Pending", 1, true), (x.Status, x.Attempts, x.NextAttemptAt >= before + Duration.FromSeconds(this.options.Outbox.InitialRetryDelaySeconds))));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_OneTopicFails_TheOtherTopicIsDeleted()
+    {
+        // Arrange
+        var transport = new BatchSendTransport(batch => batch[0].Topic == OtherTopic ? throw new InvalidOperationException("Service Bus is down.") : Task.FromResult<IReadOnlyList<OutboxSendFailure>>([]));
+        var failing = NewMessage(OtherTopic);
+
+        await this.store.AddAsync([NewMessage(Topic), failing], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(failing.Id, Assert.Single(this.store.Entries).Message.Id);
     }
 
     [Fact]
@@ -55,12 +174,10 @@ public class OutboxDispatcherBackgroundServiceTest
         // Arrange
         await this.store.AddAsync([NewMessage()], CancellationToken.None);
 
-        this.transportMock.Setup(x => x.SendAsync(It.IsAny<OutboxMessage>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("Service Bus is down."));
-
         var before = SystemClock.Instance.GetCurrentInstant();
 
         // Act
-        await this.Create().DispatchPendingAsync(CancellationToken.None);
+        await this.Create(Failing()).DispatchPendingAsync(CancellationToken.None);
 
         // Assert
         var entry = Assert.Single(this.store.Entries);
@@ -76,10 +193,8 @@ public class OutboxDispatcherBackgroundServiceTest
 
         await this.store.AddAsync([NewMessage()], CancellationToken.None);
 
-        this.transportMock.Setup(x => x.SendAsync(It.IsAny<OutboxMessage>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("Service Bus is down."));
-
         // Act
-        await this.Create().DispatchPendingAsync(CancellationToken.None);
+        await this.Create(Failing()).DispatchPendingAsync(CancellationToken.None);
 
         // Assert
         Assert.Equal("Failed", Assert.Single(this.store.Entries).Status);
@@ -95,10 +210,8 @@ public class OutboxDispatcherBackgroundServiceTest
 
         await this.store.AddAsync([message], CancellationToken.None);
 
-        this.transportMock.Setup(x => x.SendAsync(It.IsAny<OutboxMessage>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("Service Bus is down."));
-
         // Act
-        await this.Create().DispatchPendingAsync(CancellationToken.None);
+        await this.Create(Failing()).DispatchPendingAsync(CancellationToken.None);
 
         // Assert
         Assert.Contains((LogLevel.Error, $"Outbox message exhausted: {message.EventName} {message.Id} of aggregate {message.AggregateId} to {message.Topic} failed 1 attempts and will not be retried."), this.logger.Entries);
@@ -112,9 +225,7 @@ public class OutboxDispatcherBackgroundServiceTest
 
         await this.store.AddAsync([NewMessage()], CancellationToken.None);
 
-        this.transportMock.Setup(x => x.SendAsync(It.IsAny<OutboxMessage>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("Service Bus is down."));
-
-        var dispatcher = this.Create();
+        var dispatcher = this.Create(Failing());
 
         await dispatcher.DispatchPendingAsync(CancellationToken.None);
 
@@ -126,28 +237,44 @@ public class OutboxDispatcherBackgroundServiceTest
     }
 
     [Fact]
+    public async Task DispatchPendingAsync_StoppingWhileSending_KeepsTheUnsentClaimedAndCountsNoAttempt()
+    {
+        // Arrange
+        using var stopping = new CancellationTokenSource();
+        var transport = new BatchSendTransport(_ =>
+        {
+            stopping.Cancel();
+
+            return Task.FromResult<IReadOnlyList<OutboxSendFailure>>([]);
+        });
+
+        await this.store.AddAsync([NewMessage()], CancellationToken.None);
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => this.Create(transport).DispatchPendingAsync(stopping.Token));
+
+        // Assert
+        var entry = Assert.Single(this.store.Entries);
+
+        Assert.Equal((0, true), (entry.Attempts, entry.LockedUntil is not null));
+    }
+
+    [Fact]
     public async Task DispatchPendingAsync_TwoDispatchers_SendEachMessageOnce()
     {
         // Arrange
+        this.options.Outbox.BatchSize = 7;
+
         var messages = Enumerable.Range(0, 50).Select(_ => NewMessage()).ToList();
-        var sent = new System.Collections.Concurrent.ConcurrentBag<Guid>();
+        var transport = new SingleSendTransport(async _ => await Task.Yield());
 
         await this.store.AddAsync(messages, CancellationToken.None);
 
-        this.transportMock
-            .Setup(x => x.SendAsync(It.IsAny<OutboxMessage>(), It.IsAny<CancellationToken>()))
-            .Returns<OutboxMessage, CancellationToken>(async (message, _) =>
-            {
-                await Task.Yield();
-
-                sent.Add(message.Id);
-            });
-
         // Act
-        await Task.WhenAll(this.Create().DispatchPendingAsync(CancellationToken.None), this.Create().DispatchPendingAsync(CancellationToken.None));
+        await Task.WhenAll(this.Create(transport).DispatchPendingAsync(CancellationToken.None), this.Create(transport).DispatchPendingAsync(CancellationToken.None));
 
         // Assert
-        Assert.Equal(messages.Select(x => x.Id).Order(), sent.Order());
+        Assert.Equal(messages.Select(x => x.Id).Order(), transport.Sent.Select(x => x.Id).Order());
     }
 
     [Theory]
@@ -169,10 +296,11 @@ public class OutboxDispatcherBackgroundServiceTest
     public async Task StartAsync_WithoutStore_WarnsAndDoesNotRun()
     {
         // Arrange
-        var dispatcher = new OutboxDispatcherBackgroundService(new OutboxSignal(), Microsoft.Extensions.Options.Options.Create(this.options), this.logger, null, this.transportMock.Object);
+        var dispatcher = new OutboxDispatcherBackgroundService(new OutboxSignal(), Microsoft.Extensions.Options.Options.Create(this.options), this.logger, null, new SingleSendTransport());
 
-        // Act
+        // Act: since .NET 10 ExecuteAsync runs on its own task, so wait for it before stopping.
         await dispatcher.StartAsync(CancellationToken.None);
+        await dispatcher.ExecuteTask!;
         await dispatcher.StopAsync(CancellationToken.None);
 
         // Assert
@@ -185,38 +313,41 @@ public class OutboxDispatcherBackgroundServiceTest
         // Arrange: la petición se cortó entre guardar y publicar, como el contador del 242 (pendings/245).
         var resolver = new Mock<IDomainEventResolver>();
         var signal = new OutboxSignal();
-        var sent = new List<OutboxMessage>();
+        var transport = new SingleSendTransport();
         var @event = new UserRegisteredEvent(Guid.NewGuid()) { Name = "Code", User = "coded" };
 
         resolver.Setup(x => x.GetKeyDomainEvent(It.IsAny<Type>())).Returns("codedesignplus.xunit-pub-sub.v1.user.created");
 
-        this.transportMock.Setup(x => x.SendAsync(Capture.In(sent), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        var pubSub = new PubSubService(Mock.Of<IMessage>(), Microsoft.Extensions.Options.Options.Create(this.options), resolver.Object, signal, Mock.Of<ILogger<PubSubService>>(), this.store, transport);
 
-        var pubSub = new PubSubService(Mock.Of<IMessage>(), Microsoft.Extensions.Options.Options.Create(this.options), resolver.Object, signal, Mock.Of<ILogger<PubSubService>>(), this.store, this.transportMock.Object);
-
-        using var dispatcher = new OutboxDispatcherBackgroundService(signal, Microsoft.Extensions.Options.Options.Create(this.options), this.logger, this.store, this.transportMock.Object);
+        using var dispatcher = new OutboxDispatcherBackgroundService(signal, Microsoft.Extensions.Options.Options.Create(this.options), this.logger, this.store, transport);
 
         await dispatcher.StartAsync(CancellationToken.None);
 
         // Act
         await pubSub.PublishAsync(@event, new CancellationToken(canceled: true));
 
-        await WaitUntilAsync(() => this.store.Entries.All(x => x.Status == "Sent"));
+        await WaitUntilAsync(() => this.store.Entries.Count == 0);
 
         await dispatcher.StopAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(@event.EventId, Assert.Single(sent).Id);
+        Assert.Equal(@event.EventId, Assert.Single(transport.Sent).Id);
     }
 
-    private OutboxDispatcherBackgroundService Create()
+    private OutboxDispatcherBackgroundService Create(IOutboxTransport transport)
     {
-        return new OutboxDispatcherBackgroundService(new OutboxSignal(), Microsoft.Extensions.Options.Options.Create(this.options), this.logger, this.store, this.transportMock.Object);
+        return new OutboxDispatcherBackgroundService(new OutboxSignal(), Microsoft.Extensions.Options.Options.Create(this.options), this.logger, this.store, transport);
     }
 
-    private static OutboxMessage NewMessage()
+    private static SingleSendTransport Failing()
     {
-        return new OutboxMessage(Guid.NewGuid(), "codedesignplus.xunit-pub-sub.v1.user.created", nameof(UserRegisteredEvent), Guid.NewGuid(), "{}", [], SystemClock.Instance.GetCurrentInstant(), 0);
+        return new SingleSendTransport(_ => Task.FromException(new InvalidOperationException("Service Bus is down.")));
+    }
+
+    private static OutboxMessage NewMessage(string topic = Topic, Instant? createdAt = null)
+    {
+        return new OutboxMessage(Guid.NewGuid(), topic, nameof(UserRegisteredEvent), Guid.NewGuid(), "{}", [], createdAt ?? SystemClock.Instance.GetCurrentInstant(), 0);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

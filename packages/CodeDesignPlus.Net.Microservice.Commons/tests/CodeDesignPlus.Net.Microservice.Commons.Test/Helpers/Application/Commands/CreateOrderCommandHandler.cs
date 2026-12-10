@@ -1,12 +1,12 @@
-using MediatR;
+using Mediator;
 
 namespace CodeDesignPlus.Net.Microservice.Commons.Test.Helpers.Application.Commands;
 
-public class CreateOrderCommandHandler() : IRequestHandler<CreateOrderCommand>
+public class CreateOrderCommandHandler() : ICommandHandler<CreateOrderCommand>
 {
-    public Task Handle(CreateOrderCommand request, CancellationToken cancellationToken)
+    public ValueTask<Unit> Handle(CreateOrderCommand command, CancellationToken cancellationToken)
     {
-        return Task.CompletedTask;
+        return Unit.ValueTask;
     }
 }
 

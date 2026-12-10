@@ -24,7 +24,7 @@ public static class PubSubExtensions
     {
         return AppDomain.CurrentDomain
            .GetAssemblies()
-           .SelectMany(assembly => assembly.GetTypes())
+           .GetLoadableTypes()
            .Where(t => typeof(IDomainEvent).IsAssignableFrom(t) && t.IsClass && !t.IsAbstract && !t.IsInterface)
            .ToList();
     }
@@ -45,7 +45,7 @@ public static class PubSubExtensions
         return AppDomain.CurrentDomain
             .GetAssemblies()
             .Where(assembly => assembly.GetName().Name != "DynamicProxyGenAssembly2" && assembly != own)
-            .SelectMany(x => x.GetTypes())
+            .GetLoadableTypes()
             .Where(x =>
                 x.IsClass &&
                 !x.IsAbstract &&
@@ -63,7 +63,7 @@ public static class PubSubExtensions
         return AppDomain.CurrentDomain
             .GetAssemblies()
             .Where(assembly => assembly.GetName().Name != "DynamicProxyGenAssembly2")
-            .SelectMany(x => x.GetTypes())
+            .GetLoadableTypes()
             .Where(x => x.IsClass && !x.IsAbstract && !x.ContainsGenericParameters && typeof(ISnapshotSource).IsAssignableFrom(x))
             .ToList();
     }

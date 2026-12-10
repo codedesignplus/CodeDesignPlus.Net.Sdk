@@ -1,113 +1,73 @@
-﻿using CodeDesignPlus.Net.Core.Abstractions;
-using CodeDesignPlus.Net.Core.Services;
-using IdentityModel.Client;
-using IdentityServer4.Models;
-using IdentityServer4.Test;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.TestHost;
+﻿using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using System.Security.Claims;
 using System.Security.Cryptography.X509Certificates;
 
 namespace CodeDesignPlus.Net.Security.Test.Helpers.Server;
 
+/// <summary>
+/// Issues the access tokens the tests send to <see cref="ServerApi"/>.
+/// </summary>
+/// <remarks>
+/// The API validates the signature with the same certificate (<c>Helpers/Certificates/identity.pfx</c>), so the token is
+/// signed locally: no token server is needed. It carries the claims the identity provider issues for a user.
+/// </remarks>
 public class ServerAuth
 {
-    public readonly TestServer Server;
-    public readonly HttpClient ClientAuth;
+    private const string Issuer = "http://localhost";
+    private const string Audience = "api1";
+
+    private readonly X509Certificate2 certificate;
 
     public ServerAuth()
     {
-
         var path = Path.Combine(AppContext.BaseDirectory, "Helpers", "Certificates", "identity.pfx");
-        var cert = X509CertificateLoader.LoadPkcs12FromFile(path, "Temporal1");
 
-        var builder = new WebHostBuilder()
-            .ConfigureServices((context, services) =>
-            {
-                services.AddScoped<IEventContext, EventContext>();
-                services.AddControllers();
-                services.AddIdentityServer()
-                    .AddInMemoryClients(
-                    [
-                        new Client
-                        {
-                            ClientId = "password-client",
-                            AllowedGrantTypes = GrantTypes.ResourceOwnerPassword,
-                            ClientSecrets = { new Secret("secret".Sha256()) },
-                            AllowedScopes = { "api1", "profile" },
-                            AlwaysIncludeUserClaimsInIdToken = true
-                        }
-                    ])
-                    .AddInMemoryApiScopes(
-                    [
-                        new ApiScope("api1", "Api-Demo")
-                    ])
-                    .AddInMemoryApiResources(
-                    [
-                        new ApiResource("api1", "Api-Demo") { Scopes = { "api1" } }
-                    ])
-                    .AddTestUsers(
-                    [
-                        new TestUser
-                        {
-                            SubjectId = "1",
-                            Username = "test",
-                            Password = "password"
-                        }
-                    ])
-                    .AddProfileService<CustomProfileService>()
-                    .AddSigningCredential(cert);
-
-                services.AddLogging(config =>
-                {
-                    config.AddConsole();
-                    config.AddDebug();
-                });
-            })
-            .Configure(app =>
-            {
-                app.UseRouting();
-                app.UseIdentityServer();
-                app.UseAuthorization();
-                app.UseEndpoints(endpoints =>
-                {
-                    endpoints.MapControllers();
-                });
-            });
-
-        Server = new TestServer(builder);
-        ClientAuth = Server.CreateClient();
+        this.certificate = X509CertificateLoader.LoadPkcs12FromFile(path, "Temporal1");
     }
 
-    public async Task<string> GetAccessTokenAsync()
+    /// <summary>
+    /// The claims of the test user, as the identity provider issues them.
+    /// </summary>
+    public static IReadOnlyList<Claim> UserClaims { get; } =
+    [
+        new("sub", "1"),
+        new("city", "Bogotá"),
+        new("country", "Colombia"),
+        new("given_name", "Jaramillo Jaramillo"),
+        new("family_name", "Lina Marcela"),
+        new("name", "Jaramillo Jaramillo Lina Marcela"),
+        new("postalCode", "111611"),
+        new("streetAddress", "Calle Siempre Viva"),
+        new("state", "Bogotá D.C"),
+        new("jobTitle", "Arquitecto"),
+        new("emails", "wliscano@codedesignplus.com"),
+        new("oid", "f3f67c89-2a7d-400f-8052-1fd6f39fd206"),
+        new("userId", "802b1e5c-6e40-4e01-8095-c735b4c9959e"),
+        new("scope", "api1")
+    ];
+
+    /// <summary>
+    /// Issues a valid access token; <paramref name="configure"/> lets a test break it (expired, another audience, another key).
+    /// </summary>
+    public Task<string> GetAccessTokenAsync(Action<SecurityTokenDescriptor>? configure = null)
     {
-        var disco = await ClientAuth.GetDiscoveryDocumentAsync(new DiscoveryDocumentRequest
+        var descriptor = new SecurityTokenDescriptor
         {
-            Address = "http://localhost",
-            Policy = { RequireHttps = false }
-        });
+            Issuer = Issuer,
+            Audience = Audience,
+            Subject = new ClaimsIdentity(UserClaims),
+            IssuedAt = DateTime.UtcNow,
+            NotBefore = DateTime.UtcNow,
+            Expires = DateTime.UtcNow.AddHours(1),
+            SigningCredentials = new X509SigningCredentials(this.certificate, SecurityAlgorithms.RsaSha256)
+        };
 
-        if (disco.IsError)
-            throw new Exception(disco.Error);
+        configure?.Invoke(descriptor);
 
-        var tokenResponse = await ClientAuth.RequestPasswordTokenAsync(new PasswordTokenRequest
-        {
-            Address = disco.TokenEndpoint,
-            ClientId = "password-client",
-            ClientSecret = "secret",
-            UserName = "test",
-            Password = "password",
-            Scope = "api1"
-        });
+        var token = new JsonWebTokenHandler().CreateToken(descriptor);
 
-        if (tokenResponse.IsError)
-            throw new Exception(tokenResponse.Error);
-
-        if (string.IsNullOrEmpty(tokenResponse.AccessToken))
-            throw new Exception("The access token is empty.");
-
-        return tokenResponse.AccessToken;
+        return Task.FromResult(token);
     }
 
     public static IEnumerable<Claim> GetClaims(string accessToken)

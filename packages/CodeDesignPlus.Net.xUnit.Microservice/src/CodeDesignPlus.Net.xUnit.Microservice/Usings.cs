@@ -1,6 +1,6 @@
 ﻿global using CodeDesignPlus.Net.Core.Abstractions;
 global using CodeDesignPlus.Net.xUnit.Microservice.Utils.Reflection;
-global using MediatR;
+global using Mediator;
 global using Microsoft.Extensions.Configuration;
 global using Microsoft.Extensions.DependencyInjection;
 global using Microsoft.Extensions.Logging;
