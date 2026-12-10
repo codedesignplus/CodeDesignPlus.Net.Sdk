@@ -6,7 +6,7 @@ namespace CodeDesignPlus.Net.Core.Abstractions;
 /// <remarks>
 /// Mongo, the cache and the deserialization of events and requests rebuild a value object through its constructor, and a
 /// read must never fail because a stored value would be rejected today. The invariants live in <see cref="EnsureValid"/>:
-/// the factory methods call it, the aggregates may call it on every write, and the MediatR pipeline of
+/// the factory methods call it, the aggregates may call it on every write, and the Mediator pipeline of
 /// <c>CodeDesignPlus.Net.Microservice.Commons</c> calls it on every value object a request carries.
 /// </remarks>
 public interface IValidatableValueObject

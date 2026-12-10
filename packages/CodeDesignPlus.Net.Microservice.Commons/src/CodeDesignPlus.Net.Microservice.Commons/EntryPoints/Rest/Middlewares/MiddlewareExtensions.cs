@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Reflection;
 using CodeDesignPlus.Net.Exceptions;
 using CodeDesignPlus.Net.Core.Abstractions;
+using CodeDesignPlus.Net.Core.Extensions;
 using CodeDesignPlus.Net.Exceptions.Extensions;
 using CodeDesignPlus.Net.Exceptions.Models;
 using Microsoft.AspNetCore.Builder;
@@ -19,6 +20,15 @@ namespace CodeDesignPlus.Net.Microservice.Commons.EntryPoints.Rest.Middlewares;
 /// </summary>
 public static class MiddlewareExtensions
 {
+    /// <summary>
+    /// Newtonsoft in camelCase, the same shape the error responses have.
+    /// </summary>
+    private static readonly Newtonsoft.Json.JsonSerializerSettings CatalogSettings = CodeDesignPlus.Net.Serializers.JsonSerializer.CreateSettings(settings =>
+    {
+        settings.ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver();
+        settings.Formatting = Newtonsoft.Json.Formatting.None;
+    });
+
     /// <summary>
     /// Add the exception middleware to the application.
     /// </summary>
@@ -69,7 +79,7 @@ public static class MiddlewareExtensions
                     Layer = entry.Layer,
                 });
 
-            return x.Response.WriteAsJsonAsync(errors);
+            return x.Response.WriteAsync(CodeDesignPlus.Net.Serializers.JsonSerializer.Serialize(errors, CatalogSettings));
 
         });
 
@@ -235,7 +245,7 @@ public static class MiddlewareExtensions
     {
         return AppDomain.CurrentDomain.GetAssemblies()
             .Where(assembly => !assembly.IsDynamic)
-            .SelectMany(GetTypes)
+            .GetLoadableTypes()
             .Where(type => typeof(IErrorCodes).IsAssignableFrom(type) && type.IsClass && !type.IsAbstract);
     }
 
@@ -257,18 +267,5 @@ public static class MiddlewareExtensions
             return "Infrastructure";
 
         return null;
-    }
-
-    private static IEnumerable<Type> GetTypes(Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException ex)
-        {
-            // Un ensamblado con tipos que no cargan no debe impedir publicar el resto del catalogo.
-            return ex.Types.Where(type => type is not null).Select(type => type!);
-        }
     }
 }

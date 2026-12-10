@@ -1,14 +1,14 @@
-using MediatR;
+using Mediator;
 using CodeDesignPlus.Net.Microservice.Domain.Entities;
 
 namespace CodeDesignPlus.Net.xUnit.Microservice.Test.Helpers;
 
-public record CreateOrderCommand(Guid Id, string Status, ClientEntity Client) : IRequest;
+public record CreateOrderCommand(Guid Id, string Status, ClientEntity Client) : ICommand;
 
-public class CreateOrderCommandHandler : IRequestHandler<CreateOrderCommand>
+public class CreateOrderCommandHandler : ICommandHandler<CreateOrderCommand>
 {
-    public Task Handle(CreateOrderCommand request, CancellationToken cancellationToken)
+    public ValueTask<Unit> Handle(CreateOrderCommand command, CancellationToken cancellationToken)
     {
-        return Task.CompletedTask;
+        return Unit.ValueTask;
     }
 }

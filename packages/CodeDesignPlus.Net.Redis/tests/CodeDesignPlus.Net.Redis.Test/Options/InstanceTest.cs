@@ -15,7 +15,6 @@ public class InstanceTest
         var instance = new Instance
         {
             ConnectionString = FakeConnectionString,
-            HighPrioritySocketThreads = true,
             Certificate = "myCertificate.pfx",
             PasswordCertificate = "password123"
         };
@@ -48,8 +47,6 @@ public class InstanceTest
         Assert.Equal(6000, result.AsyncTimeout);
         Assert.Equal("MyTieBreaker", result.TieBreaker);
         Assert.Equal(new Version(2, 0), result.DefaultVersion);
-        Assert.NotNull(result.SocketManager);
-        Assert.Equal("RedisInstance", result.SocketManager.Name);
     }
 
     [Fact]

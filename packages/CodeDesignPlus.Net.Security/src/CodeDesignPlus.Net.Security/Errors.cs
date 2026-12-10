@@ -29,4 +29,10 @@ public class Errors : IErrorCodes
 
     /// <summary>El titulo del ProblemDetails de <see cref="LicenseExpired"/>.</summary>
     public static readonly Error LicenseExpiredTitle = new("9403");
+
+    /// <summary>
+    /// Ni la ciudad ni el pais del tenant traen zona horaria: no se adivina una ni se cae a UTC (Kappali regla 80,
+    /// pendings/791).
+    /// </summary>
+    public static readonly Error TenantTimeZoneNotConfigured = new("9404");
 }

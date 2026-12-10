@@ -91,20 +91,26 @@ builder.Services.AddServiceBus<Program>(builder.Configuration);
 | `PublishTimeoutSeconds` | `30` | Plazo propio para encolar o enviar; no se usa el token de quien publica |
 | `Outbox:Enable` | `true` | Publicar es escribir en la colección `Outbox` del micro; un despachador lo envía |
 | `Outbox:MaxAttempts` | `20` | Envíos fallidos antes de dejar el mensaje en `Failed` |
-| `Outbox:SentRetentionDays` | `7` | Días que se guarda lo enviado (índice TTL) |
+| `Outbox:BatchSize` | `100` | Mensajes que el despachador reclama y envía de una vez |
+| `Outbox:StatsIntervalSeconds` | `60` | Cada cuánto se lee la bandeja para las métricas `codedesignplus.outbox.*` (ver el README de PubSub); `0` las apaga |
 
 ## Bandeja de salida
 
 `IPubSub.PublishAsync` no envía: escribe el evento serializado en la colección `Outbox` de la base del micro (necesita
-`AddMongo`) y avisa al despachador, un servicio en segundo plano que corre en cada réplica. El despachador reclama cada
-mensaje con un plazo (`LeaseSeconds`), lo envía con el mismo `MessageId` y cuerpo, y lo marca `Sent`. Si falla,
-reintenta con espera creciente; al agotar `MaxAttempts` lo deja en `Failed` y registra a nivel Error un mensaje que
-empieza por `Outbox message exhausted`. Lo fallido no se borra nunca: para reenviarlo se pasa a `Pending` con
-`Attempts` en `0`.
+`AddMongo`) y avisa al despachador, un servicio en segundo plano que corre en cada réplica. El despachador reclama
+hasta `BatchSize` mensajes de una vez con un plazo (`LeaseSeconds`), envía los del mismo topic en un lote de Service Bus
+(partido si no cabe en el tamaño máximo), con el mismo `MessageId` y cuerpo de cada uno, y borra lo enviado. Si un
+mensaje falla, reintenta con espera creciente; al agotar `MaxAttempts` lo deja en `Failed` y registra a nivel Error un
+mensaje que empieza por `Outbox message exhausted`. Lo fallido no se borra nunca: para reenviarlo se pasa a `Pending`
+con `Attempts` en `0`.
+
+El reclamo busca los identificadores con el índice `Status_NextAttemptAt_CreatedAt`, los reclama con un `updateMany`
+que repite el filtro y pone un token propio, y lee los que quedaron con ese token: dos réplicas no se llevan el mismo
+mensaje y un reclamo vencido vuelve a estar disponible (pendings/794).
 
 Así, una petición que el cliente corta después de guardar, un Service Bus caído o un pod que muere después de encolar
 no pierden el evento (pendings/245). Los consumidores ya deben tolerar repetidos: un pod que muere entre enviar y
-anotar `Sent` lo reenvía.
+borrar lo enviado lo reenvía.
 
 ## Autenticación
 

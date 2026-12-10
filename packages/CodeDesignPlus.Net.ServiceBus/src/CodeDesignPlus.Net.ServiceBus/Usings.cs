@@ -23,6 +23,7 @@ global using CodeDesignPlus.Net.Core.Abstractions;
 global using CodeDesignPlus.Net.Core.Abstractions.Options;
 global using CodeDesignPlus.Net.PubSub.Abstractions;
 global using CodeDesignPlus.Net.PubSub.Abstractions.Attributes;
+global using CodeDesignPlus.Net.PubSub.Diagnostics;
 global using CodeDesignPlus.Net.PubSub.Extensions;
 global using CodeDesignPlus.Net.PubSub.Services;
 global using CodeDesignPlus.Net.Serializers;

@@ -86,8 +86,11 @@ public static class ServiceCollectionExtension
                         | IncludedData.MessageTemplateTextAttribute
                         | IncludedData.MessageTemplateMD5HashAttribute;
 
-                    // Lotes y cola con los valores del sink (1000 y 100000). Con 10 y 10 cada puñado de
-                    // logs era una llamada gRPC, y una ráfaga de más de diez se perdía.
+                    // Lotes de BatchSizeLimit eventos (200 por defecto) y la cola del sink (100000). Con
+                    // 10 y 10 cada puñado de logs era una llamada gRPC, y una ráfaga de más de diez se
+                    // perdía; con los 1000 del sink, una ráfaga de excepciones armaba lotes de 7 a 10 MB
+                    // que el receptor gRPC rechazaba con ResourceExhausted y se reintentaban sin fin.
+                    options.BatchingOptions.BatchSizeLimit = loggerOptions.BatchSizeLimit;
 
                     // El mismo service.name que trazas y métricas ({AppName}-{TypeEntryPoint}): con
                     // solo AppName, SigNoz no cruzaba los logs de un entrypoint con sus trazas.

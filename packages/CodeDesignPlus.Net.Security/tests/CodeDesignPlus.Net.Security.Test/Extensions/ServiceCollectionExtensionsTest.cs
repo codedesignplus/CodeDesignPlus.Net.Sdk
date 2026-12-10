@@ -1,4 +1,4 @@
-using CodeDesignPlus.Net.Security.Extensions;
+﻿using CodeDesignPlus.Net.Security.Extensions;
 using CodeDesignPlus.Net.Security.Middlewares;
 using CodeDesignPlus.Net.Security.MIddlewares;
 using CodeDesignPlus.Net.Security.Test.Helpers.Server;
@@ -183,38 +183,37 @@ public class ServiceCollectionExtensionsTest
         Assert.Equal("wliscano@codedesignplus.com", info!.User.Email);
     }
 
-    [Theory]
-    [InlineData(typeof(SecurityTokenExpiredException), "Token-Expired", "Token has expired")]
-    [InlineData(typeof(SecurityTokenInvalidAudienceException), "Token-InvalidAudience", "Invalid audience")]
-    [InlineData(typeof(SecurityTokenInvalidIssuerException), "Token-InvalidIssuer", "Invalid issuer")]
-    [InlineData(typeof(SecurityTokenValidationException), "Token-Validation", "Token validation failed")]
-    [InlineData(typeof(SecurityTokenException), "Token-Exception", "General token exception")]
-    [InlineData(typeof(Exception), "Internal Error", "An internal error occurred.")]
-    public async Task AuthenticationFailed_ShouldHandleExceptions(Type exceptionType, string expectedHeader, string expectedMessage)
+    [Fact]
+    public async Task Challenge_TokenFailed_WritesTokenFailure()
     {
         // Arrange
-        var exception = (Exception)Activator.CreateInstance(exceptionType, expectedMessage)!;
-
         var httpContext = new DefaultHttpContext();
         httpContext.Response.Body = new MemoryStream();
 
-        var context = CreateAuthenticationFailedContext(httpContext, exception);
+        var context = CreateChallengeContext(httpContext, new SecurityTokenExpiredException("Token has expired"));
 
         // Act
-        await ServiceCollectionExtensions.AuthenticationFailed(context);
+        await ServiceCollectionExtensions.Challenge(context);
 
         // Assert
-        Assert.Contains(httpContext.Response.Headers, x => x.Key == expectedHeader && x.Value == "true");
+        Assert.True(context.Handled);
         Assert.Equal(StatusCodes.Status401Unauthorized, httpContext.Response.StatusCode);
+        Assert.Equal("true", httpContext.Response.Headers["Token-Expired"]);
+    }
 
+    [Fact]
+    public async Task Challenge_WithoutToken_KeepsDefaultChallenge()
+    {
+        // Arrange
+        var httpContext = new DefaultHttpContext();
 
-        httpContext.Response.Body.Seek(0, SeekOrigin.Begin);
-        var responseBody = await GetResponseBodyAsync(httpContext.Response.Body);
+        var context = CreateChallengeContext(httpContext, null);
 
-        var responseJson = JsonSerializer.Deserialize<Response>(responseBody)!;
+        // Act
+        await ServiceCollectionExtensions.Challenge(context);
 
-        Assert.NotNull(responseJson);
-        Assert.Equal(expectedMessage, responseJson.Message);
+        // Assert
+        Assert.False(context.Handled);
     }
 
     [Fact]
@@ -248,22 +247,15 @@ public class ServiceCollectionExtensionsTest
         Assert.Same(scopeA.ServiceProvider.GetRequiredService<IRbac>(), scopeB.ServiceProvider.GetRequiredService<IRbac>());
     }
 
-    private static AuthenticationFailedContext CreateAuthenticationFailedContext(HttpContext httpContext, Exception exception)
+    private static JwtBearerChallengeContext CreateChallengeContext(HttpContext httpContext, Exception? failure)
     {
         var scheme = new AuthenticationScheme(JwtBearerDefaults.AuthenticationScheme, JwtBearerDefaults.AuthenticationScheme, typeof(JwtBearerHandler));
 
-        var authenticationFailedContext = new AuthenticationFailedContext(httpContext, scheme, new JwtBearerOptions())
+        return new JwtBearerChallengeContext(httpContext, scheme, new JwtBearerOptions(), new AuthenticationProperties())
         {
-            Exception = exception
+            AuthenticateFailure = failure
         };
-
-        return authenticationFailedContext;
     }
 
-    private static async Task<string> GetResponseBodyAsync(Stream body)
-    {
-        using var reader = new StreamReader(body, Encoding.UTF8);
-        return await reader.ReadToEndAsync();
-    }
 }
 

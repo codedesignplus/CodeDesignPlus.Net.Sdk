@@ -5,10 +5,11 @@ namespace CodeDesignPlus.Net.PubSub.Services;
 /// la vista, lo que agota sus intentos (pendings/245).
 /// </summary>
 /// <remarks>
-/// Corre en cada réplica de cada entrypoint del micro. Cada mensaje se reclama antes de enviarlo, así que dos réplicas no
-/// lo envían a la vez; si una muere a mitad, otra lo envía cuando vence el reclamo. El envío es al menos una vez: si el
-/// proceso muere después de enviar y antes de anotarlo, el mensaje sale dos veces con el mismo identificador, igual que
-/// cuando el bus reintenta una entrega.
+/// Corre en cada réplica de cada entrypoint del micro. Reclama los mensajes por lotes antes de enviarlos, así que dos
+/// réplicas no envían el mismo a la vez; si una muere a mitad, otra lo envía cuando vence el reclamo. Los del mismo
+/// destino salen en un solo envío y lo enviado se borra (pendings/794). El envío es al menos una vez: si el proceso muere
+/// después de enviar y antes de borrarlo, el mensaje sale dos veces con el mismo identificador, igual que cuando el bus
+/// reintenta una entrega.
 /// </remarks>
 internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IOptions<PubSubOptions> options, ILogger<OutboxDispatcherBackgroundService> logger, IOutboxStore store = null, IOutboxTransport transport = null) : BackgroundService
 {
@@ -31,7 +32,7 @@ internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IO
 
         var outbox = options.Value.Outbox;
 
-        await this.EnsureIndexesAsync(outbox, stoppingToken).ConfigureAwait(false);
+        await this.EnsureIndexesAsync(stoppingToken).ConfigureAwait(false);
 
         logger.LogInformation("Outbox dispatcher {Owner} started.", this.owner);
 
@@ -59,7 +60,7 @@ internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IO
     }
 
     /// <summary>
-    /// Envía uno a uno los pendientes que ya toca enviar, hasta que no quede ninguno.
+    /// Envía por lotes los pendientes que ya toca enviar, hasta que no quede ninguno.
     /// </summary>
     /// <param name="stoppingToken">El token de parada del proceso.</param>
     /// <returns>Cuántos mensajes reclamó.</returns>
@@ -71,51 +72,113 @@ internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IO
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var message = await store.LeaseNextAsync(this.owner, lease, stoppingToken).ConfigureAwait(false);
+            var messages = await store.LeaseBatchAsync(this.owner, (int)outbox.BatchSize, lease, stoppingToken).ConfigureAwait(false);
 
-            if (message is null)
+            if (messages.Count == 0)
             {
                 break;
             }
 
-            count++;
+            count += messages.Count;
 
-            await this.DispatchAsync(message, stoppingToken).ConfigureAwait(false);
+            await this.DispatchAsync(messages, stoppingToken).ConfigureAwait(false);
         }
 
         return count;
     }
 
     /// <summary>
-    /// Envía un mensaje y anota el resultado.
+    /// Envía un lote reclamado, un envío por destino, borra lo que salió y anota lo que falló.
     /// </summary>
-    private async Task DispatchAsync(OutboxMessage message, CancellationToken stoppingToken)
+    private async Task DispatchAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken stoppingToken)
     {
+        var sent = new List<Guid>();
+        var failures = new List<OutboxSendFailure>();
+
+        try
+        {
+            foreach (var topic in messages.GroupBy(x => x.Topic))
+            {
+                IReadOnlyList<OutboxMessage> group = [.. topic];
+                var failed = await this.SendAsync(group, stoppingToken).ConfigureAwait(false);
+                var failedIds = failed.Select(x => x.Message.Id).ToHashSet();
+
+                failures.AddRange(failed);
+                sent.AddRange(group.Where(x => !failedIds.Contains(x.Id)).Select(x => x.Id));
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // El proceso se apaga: lo que ya salió se borra para no repetirlo; lo demás queda reclamado y otra réplica lo
+            // envía cuando vence el reclamo.
+            await this.DeleteSentOnShutdownAsync(sent).ConfigureAwait(false);
+
+            throw;
+        }
+
+        // Si borrarlos falla, el reclamo vence y se vuelven a enviar: duplicados con el mismo identificador, nunca una
+        // pérdida. Por eso no cuenta como intento fallido.
+        await store.DeleteSentAsync(sent, stoppingToken).ConfigureAwait(false);
+
+        foreach (var failure in failures)
+        {
+            await this.MarkFailedAsync(failure.Message, failure.Exception, stoppingToken).ConfigureAwait(false);
+        }
+
+        logger.LogDebug("Outbox dispatcher {Owner} sent {Sent} message(s); {Failed} failed.", this.owner, sent.Count, failures.Count);
+    }
+
+    /// <summary>
+    /// Envía los mensajes de un destino con su plazo. Si el transporte falla entero, cada mensaje cuenta el fallo.
+    /// </summary>
+    private async Task<IReadOnlyList<OutboxSendFailure>> SendAsync(IReadOnlyList<OutboxMessage> messages, CancellationToken stoppingToken)
+    {
+        IReadOnlyList<OutboxSendFailure> failures;
+
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
 
             timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.PublishTimeoutSeconds));
 
-            await transport.SendAsync(message, timeout.Token).ConfigureAwait(false);
+            failures = await transport.SendBatchAsync(messages, timeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // El proceso se apaga: el mensaje queda reclamado y otra réplica lo envía cuando vence el reclamo.
             throw;
         }
         catch (Exception exception)
         {
-            await this.MarkFailedAsync(message, exception, stoppingToken).ConfigureAwait(false);
+            return [.. messages.Select(x => new OutboxSendFailure(x, exception))];
+        }
 
+        // Un transporte que no lanza al apagarse devuelve los mensajes como fallidos: no se anotan como intento.
+        stoppingToken.ThrowIfCancellationRequested();
+
+        return failures;
+    }
+
+    /// <summary>
+    /// Borra lo que ya salió cuando el proceso se apaga, con un plazo propio porque el de parada ya venció. Si no lo
+    /// logra, lo enviado sale otra vez al vencer el reclamo.
+    /// </summary>
+    private async Task DeleteSentOnShutdownAsync(IReadOnlyList<Guid> sent)
+    {
+        if (sent.Count == 0)
+        {
             return;
         }
 
-        // Si anotarlo falla, el reclamo vence y se vuelve a enviar: un duplicado con el mismo identificador, nunca una
-        // pérdida. Por eso no cuenta como intento fallido.
-        await store.MarkSentAsync(message.Id, stoppingToken).ConfigureAwait(false);
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(options.Value.PublishTimeoutSeconds));
 
-        logger.LogDebug("Outbox message {EventName} {EventId} sent to {Topic}.", message.EventName, message.Id, message.Topic);
+            await store.DeleteSentAsync(sent, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Outbox dispatcher {Owner} could not delete {Count} sent message(s) while stopping; they will be sent again.", this.owner, sent.Count);
+        }
     }
 
     /// <summary>
@@ -157,14 +220,13 @@ internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IO
     }
 
     /// <summary>
-    /// Crea los índices de la bandeja. Si falla, el despachador sigue: sin índices se envía igual, solo más despacio y sin
-    /// borrar lo enviado.
+    /// Crea el índice de la bandeja. Si falla, el despachador sigue: sin índice se envía igual, solo más despacio.
     /// </summary>
-    private async Task EnsureIndexesAsync(OutboxOptions outbox, CancellationToken stoppingToken)
+    private async Task EnsureIndexesAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await store.EnsureIndexesAsync(Duration.FromDays(outbox.SentRetentionDays), stoppingToken).ConfigureAwait(false);
+            await store.EnsureIndexesAsync(stoppingToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {

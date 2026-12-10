@@ -102,7 +102,28 @@ public class Tenant(ILogger<Tenant> logger, ITenantDirectory directory) : ITenan
     public Neighborhood Neighborhood => this.GetLocation().Neighborhood;
 
     /// <inheritdoc/>
-    public string TimeZone => this.GetLocation().City.Timezone ?? this.GetLocation().Country.Timezone;
+    /// <remarks>
+    /// Manda la zona de la ciudad, porque un pais puede tener varias (Mexico); si la ciudad no la trae, la del pais.
+    /// Un valor vacio o en blanco cuenta como ausente: antes <c>??</c> solo saltaba con <c>null</c> y una ciudad con
+    /// <c>""</c> devolvia la cadena vacia. Si ninguna de las dos la trae se lanza
+    /// <see cref="Errors.TenantTimeZoneNotConfigured"/>: no se adivina una zona ni se cae a UTC (Kappali regla 80,
+    /// pendings/791).
+    /// </remarks>
+    public string TimeZone
+    {
+        get
+        {
+            var location = this.GetLocation();
+
+            var zone = !string.IsNullOrWhiteSpace(location.City?.Timezone)
+                ? location.City.Timezone
+                : location.Country?.Timezone;
+
+            Guard.IsNullOrWhiteSpace(zone, Layer.Infrastructure, Errors.TenantTimeZoneNotConfigured);
+
+            return zone;
+        }
+    }
 
     /// <inheritdoc/>
     public Currency Currency => this.GetLocation().Country.Currency;

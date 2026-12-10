@@ -1,9 +1,9 @@
 using System;
-using MediatR;
+using Mediator;
 
 namespace CodeDesignPlus.Net.Microservice.Commons.Test.Helpers.Application.Queries;
 
-public class ProductRequest: IRequest<ProductResponse>
+public class ProductRequest: IQuery<ProductResponse>
 {
 
 }
