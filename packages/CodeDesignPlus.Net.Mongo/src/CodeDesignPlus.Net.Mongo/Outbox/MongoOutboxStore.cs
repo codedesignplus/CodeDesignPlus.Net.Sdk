@@ -6,9 +6,9 @@ namespace CodeDesignPlus.Net.Mongo.Outbox;
 /// La bandeja de salida en la base del micro, colección <c>Outbox</c> (pendings/245).
 /// </summary>
 /// <remarks>
-/// Un documento por evento, con el identificador del evento: encolarlo dos veces no lo duplica. Lo enviado se borra solo
-/// pasado el plazo de retención (índice TTL sobre <see cref="OutboxDocument.SentAt"/>); lo fallido se queda hasta que
-/// alguien lo mire. No es de ninguna copropiedad, así que la purga de una copropiedad no lo toca.
+/// Un documento por evento, con el identificador del evento: encolarlo dos veces no lo duplica. Lo enviado se borra al
+/// enviarlo (pendings/794); lo fallido se queda hasta que alguien lo mire. No es de ninguna copropiedad, así que la purga
+/// de una copropiedad no lo toca.
 /// </remarks>
 internal sealed class MongoOutboxStore(IMongoClient client, IOptions<MongoOptions> options) : IOutboxStore
 {
@@ -18,44 +18,37 @@ internal sealed class MongoOutboxStore(IMongoClient client, IOptions<MongoOption
     internal const string CollectionName = "Outbox";
 
     /// <summary>
-    /// El nombre del índice que borra lo enviado.
+    /// El nombre del índice de los pendientes.
     /// </summary>
-    internal const string SentRetentionIndexName = "SentAt_ttl";
+    internal const string PendingIndexName = "Status_NextAttemptAt_CreatedAt";
 
     /// <summary>
-    /// El código de error de Mongo cuando un índice ya existe con otras opciones.
+    /// Lo que se lee de un mensaje reclamado: solo lo que viaja, sin el estado del reclamo ni del envío.
     /// </summary>
-    private const int IndexOptionsConflict = 85;
+    private static readonly ProjectionDefinition<OutboxDocument> MessageProjection = Builders<OutboxDocument>.Projection
+        .Include(x => x.Id)
+        .Include(x => x.Topic)
+        .Include(x => x.EventName)
+        .Include(x => x.AggregateId)
+        .Include(x => x.Body)
+        .Include(x => x.Headers)
+        .Include(x => x.CreatedAt)
+        .Include(x => x.NextAttemptAt)
+        .Include(x => x.Attempts);
 
     private IMongoCollection<OutboxDocument> Collection => client.GetDatabase(options.Value.Database).GetCollection<OutboxDocument>(CollectionName);
 
     /// <inheritdoc/>
-    public async Task EnsureIndexesAsync(Duration sentRetention, CancellationToken cancellationToken)
+    public Task EnsureIndexesAsync(CancellationToken cancellationToken)
     {
+        // El reclamo filtra por estado y fecha del próximo intento y ordena por esa fecha: el índice resuelve las dos
+        // cosas sin ordenar en memoria (pendings/794).
         var pending = new CreateIndexModel<OutboxDocument>(Builders<OutboxDocument>.IndexKeys
             .Ascending(x => x.Status)
             .Ascending(x => x.NextAttemptAt)
-            .Ascending(x => x.CreatedAt), new CreateIndexOptions { Name = "Status_NextAttemptAt_CreatedAt" });
+            .Ascending(x => x.CreatedAt), new CreateIndexOptions { Name = PendingIndexName });
 
-        await this.Collection.Indexes.CreateOneAsync(pending, cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        var retention = new CreateIndexModel<OutboxDocument>(Builders<OutboxDocument>.IndexKeys.Ascending(x => x.SentAt), new CreateIndexOptions
-        {
-            Name = SentRetentionIndexName,
-            ExpireAfter = sentRetention.ToTimeSpan()
-        });
-
-        try
-        {
-            await this.Collection.Indexes.CreateOneAsync(retention, cancellationToken: cancellationToken).ConfigureAwait(false);
-        }
-        catch (MongoCommandException exception) when (exception.Code == IndexOptionsConflict)
-        {
-            // Cambió el plazo de retención: el índice se rehace con el nuevo.
-            await this.Collection.Indexes.DropOneAsync(SentRetentionIndexName, cancellationToken).ConfigureAwait(false);
-
-            await this.Collection.Indexes.CreateOneAsync(retention, cancellationToken: cancellationToken).ConfigureAwait(false);
-        }
+        return this.Collection.Indexes.CreateOneAsync(pending, cancellationToken: cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -81,44 +74,94 @@ internal sealed class MongoOutboxStore(IMongoClient client, IOptions<MongoOption
     }
 
     /// <inheritdoc/>
-    public async Task<OutboxMessage> LeaseNextAsync(string owner, Duration lease, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Tres pasos en vez de un <c>findAndModify</c> por mensaje, que en DocumentDB no usa el índice para ordenar y costaba
+    /// 82 ms por evento (pendings/794): se buscan los identificadores de los candidatos con el índice, se reclaman con un
+    /// <c>updateMany</c> que repite el filtro y pone un token propio de este reclamo, y se leen los que quedaron con ese
+    /// token. El filtro repetido es lo que impide que dos réplicas se lleven el mismo mensaje: cada documento se actualiza
+    /// de forma atómica y el segundo reclamo ya no lo encuentra disponible.
+    /// </remarks>
+    public async Task<IReadOnlyList<OutboxMessage>> LeaseBatchAsync(string owner, int maxCount, Duration lease, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(owner);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
 
-        var now = SystemClock.Instance.GetCurrentInstant();
-
-        var filter = Builders<OutboxDocument>.Filter.And(
-            Builders<OutboxDocument>.Filter.Eq(x => x.Status, OutboxStatus.Pending),
-            Builders<OutboxDocument>.Filter.Lte(x => x.NextAttemptAt, now),
-            Builders<OutboxDocument>.Filter.Or(
-                Builders<OutboxDocument>.Filter.Eq(x => x.LockedUntil, null),
-                Builders<OutboxDocument>.Filter.Lt(x => x.LockedUntil, now)));
-
-        var update = Builders<OutboxDocument>.Update
-            .Set(x => x.LockedUntil, now + lease)
-            .Set(x => x.LockedBy, owner);
-
-        var findOptions = new FindOneAndUpdateOptions<OutboxDocument>
+        while (true)
         {
-            Sort = Builders<OutboxDocument>.Sort.Ascending(x => x.CreatedAt),
-            ReturnDocument = ReturnDocument.After
-        };
+            cancellationToken.ThrowIfCancellationRequested();
 
-        var document = await this.Collection.FindOneAndUpdateAsync(filter, update, findOptions, cancellationToken).ConfigureAwait(false);
+            var now = SystemClock.Instance.GetCurrentInstant();
+            var candidates = await this.FindCandidatesAsync(now, maxCount, cancellationToken).ConfigureAwait(false);
 
-        return document?.ToMessage();
+            if (candidates.Count == 0)
+            {
+                return [];
+            }
+
+            var claimed = await this.ClaimAsync(candidates, $"{owner}/{Guid.NewGuid():N}", now, lease, cancellationToken).ConfigureAwait(false);
+
+            if (claimed.Count > 0)
+            {
+                return claimed;
+            }
+
+            // Otra réplica se llevó todos los candidatos entre la búsqueda y el reclamo: se busca otra vez, y la siguiente
+            // búsqueda ya no los ve.
+        }
+    }
+
+    /// <summary>
+    /// Busca los identificadores de los pendientes disponibles, los que antes tocan primero.
+    /// </summary>
+    internal Task<List<Guid>> FindCandidatesAsync(Instant now, int maxCount, CancellationToken cancellationToken) => this.Collection
+        .Find(AvailableFilter(now))
+        .Sort(Builders<OutboxDocument>.Sort.Ascending(x => x.NextAttemptAt))
+        .Limit(maxCount)
+        .Project(x => x.Id)
+        .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// Reclama con un token propio los candidatos que sigan disponibles y devuelve los que quedaron con ese token.
+    /// </summary>
+    /// <remarks>
+    /// El filtro de disponibles se repite en el <c>updateMany</c>: un candidato que otra réplica reclamó después de la
+    /// búsqueda ya no lo cumple y no se toca.
+    /// </remarks>
+    internal async Task<IReadOnlyList<OutboxMessage>> ClaimAsync(IReadOnlyList<Guid> candidates, string token, Instant now, Duration lease, CancellationToken cancellationToken)
+    {
+        var byId = Builders<OutboxDocument>.Filter.In(x => x.Id, candidates);
+
+        var claim = Builders<OutboxDocument>.Update
+            .Set(x => x.LockedUntil, now + lease)
+            .Set(x => x.LockedBy, token);
+
+        var result = await this.Collection.UpdateManyAsync(Builders<OutboxDocument>.Filter.And(byId, AvailableFilter(now)), claim, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (result.ModifiedCount == 0)
+        {
+            return [];
+        }
+
+        var claimed = await this.Collection
+            .Find(Builders<OutboxDocument>.Filter.And(byId, Builders<OutboxDocument>.Filter.Eq(x => x.LockedBy, token)))
+            .Project<OutboxDocument>(MessageProjection)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return [.. claimed.OrderBy(x => x.NextAttemptAt).Select(x => x.ToMessage())];
     }
 
     /// <inheritdoc/>
-    public Task MarkSentAsync(Guid id, CancellationToken cancellationToken)
+    public Task DeleteSentAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken)
     {
-        var update = Builders<OutboxDocument>.Update
-            .Set(x => x.Status, OutboxStatus.Sent)
-            .Set(x => x.SentAt, SystemClock.Instance.GetCurrentInstant())
-            .Set(x => x.LockedUntil, null)
-            .Set(x => x.LockedBy, null);
+        ArgumentNullException.ThrowIfNull(ids);
 
-        return this.Collection.UpdateOneAsync(x => x.Id == id, update, cancellationToken: cancellationToken);
+        if (ids.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return this.Collection.DeleteManyAsync(Builders<OutboxDocument>.Filter.In(x => x.Id, ids), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -136,6 +179,54 @@ internal sealed class MongoOutboxStore(IMongoClient client, IOptions<MongoOption
 
         return this.Collection.UpdateOneAsync(x => x.Id == id, update, cancellationToken: cancellationToken);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Tres lecturas que filtran por igualdad de <c>Status</c>, el primer campo del índice de los pendientes, así que
+    /// ninguna recorre la colección. El pendiente más viejo se busca ordenado por <c>CreatedAt</c>, que el índice guarda
+    /// pero no en ese orden: se recorren los pendientes y se queda el menor. La proyección solo pide <c>CreatedAt</c>, así
+    /// que en MongoDB las tres se resuelven con el índice sin leer documentos; Azure DocumentDB sí los lee. El costo crece
+    /// con los pendientes, no con la colección: medido en local, con 38.000 pendientes, 10 ms el conteo y 36 ms el más
+    /// viejo en DocumentDB; con unos cientos, 1 a 2 ms. Con la bandeja vacía el más viejo no se busca.
+    /// </remarks>
+    public async Task<OutboxStats> GetStatsAsync(CancellationToken cancellationToken)
+    {
+        var pendingFilter = Builders<OutboxDocument>.Filter.Eq(x => x.Status, OutboxStatus.Pending);
+        var failedFilter = Builders<OutboxDocument>.Filter.Eq(x => x.Status, OutboxStatus.Failed);
+
+        var pending = await this.Collection.CountDocumentsAsync(pendingFilter, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var failed = await this.Collection.CountDocumentsAsync(failedFilter, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (pending == 0)
+        {
+            return new OutboxStats(0, null, failed);
+        }
+
+        var oldest = await this.Collection
+            .Find(pendingFilter)
+            .Sort(Builders<OutboxDocument>.Sort.Ascending(x => x.CreatedAt))
+            .Limit(1)
+            .Project<OutboxDocument>(Builders<OutboxDocument>.Projection.Include(x => x.CreatedAt).Exclude(x => x.Id))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        // Entre el conteo y la búsqueda el despachador pudo vaciar la bandeja: entonces no hay más viejo.
+        Instant? oldestCreatedAt = oldest.Count == 0 ? null : oldest[0].CreatedAt;
+
+        return new OutboxStats(pending, oldestCreatedAt, failed);
+    }
+
+    /// <summary>
+    /// Los pendientes que ya toca enviar y que nadie tiene reclamados, o cuyo reclamo venció.
+    /// </summary>
+    /// <param name="now">El instante actual.</param>
+    /// <returns>El filtro.</returns>
+    private static FilterDefinition<OutboxDocument> AvailableFilter(Instant now) => Builders<OutboxDocument>.Filter.And(
+        Builders<OutboxDocument>.Filter.Eq(x => x.Status, OutboxStatus.Pending),
+        Builders<OutboxDocument>.Filter.Lte(x => x.NextAttemptAt, now),
+        Builders<OutboxDocument>.Filter.Or(
+            Builders<OutboxDocument>.Filter.Eq(x => x.LockedUntil, null),
+            Builders<OutboxDocument>.Filter.Lt(x => x.LockedUntil, now)));
 }
 
 /// <summary>
@@ -147,14 +238,9 @@ internal sealed class MongoOutboxStore(IMongoClient client, IOptions<MongoOption
 internal enum OutboxStatus
 {
     /// <summary>
-    /// Espera a ser enviado, por primera vez o para un reintento.
+    /// Espera a ser enviado, por primera vez o para un reintento. Al enviarlo se borra.
     /// </summary>
     Pending,
-
-    /// <summary>
-    /// Ya salió al bus.
-    /// </summary>
-    Sent,
 
     /// <summary>
     /// Agotó sus intentos. No se vuelve a enviar solo: para reenviarlo, se pasa a <see cref="Pending"/> con
@@ -233,11 +319,6 @@ internal sealed class OutboxDocument
     /// Quién lo tiene reclamado.
     /// </summary>
     public string LockedBy { get; set; }
-
-    /// <summary>
-    /// Cuándo se envió. Lo lee el índice TTL que borra lo enviado.
-    /// </summary>
-    public Instant? SentAt { get; set; }
 
     /// <summary>
     /// Cuándo agotó sus intentos.

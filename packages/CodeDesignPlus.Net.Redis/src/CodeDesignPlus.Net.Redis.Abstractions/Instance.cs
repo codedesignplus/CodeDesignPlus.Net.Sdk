@@ -18,12 +18,6 @@ public class Instance
     public string ConnectionString { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether to use ThreadPriority.AboveNormal for SocketManager reader and writer threads.
-    /// If false, ThreadPriority.Normal will be used. Default is true.
-    /// </summary>
-    public bool HighPrioritySocketThreads { get; set; } = true;
-
-    /// <summary>
     /// Gets or sets the file path to the PFX certificate used for mutual TLS.
     /// </summary>
     /// <remarks>
@@ -44,22 +38,13 @@ public class Instance
     /// <returns>The options relevant to a set of Redis connections.</returns>
     public ConfigurationOptions CreateConfiguration()
     {
-        var configuration = ConfigurationOptions.Parse(this.ConnectionString);
-
-        configuration.SocketManager = new SocketManager("RedisInstance", this.HighPrioritySocketThreads);
-
-        return configuration;
+        return ConfigurationOptions.Parse(this.ConnectionString);
     }
 
     /// <summary>
     /// Determines whether the connection string enables TLS.
     /// </summary>
     /// <returns><see langword="true"/> when the connection string enables TLS; otherwise, <see langword="false"/>.</returns>
-    /// <remarks>
-    /// This does not call <see cref="CreateConfiguration"/> on purpose: that method allocates a
-    /// <see cref="SocketManager"/>, which owns a dedicated thread pool. Validation runs on every
-    /// options read, so building one there would leak threads for a connection that is never opened.
-    /// </remarks>
     public bool UseSsl()
     {
         if (string.IsNullOrWhiteSpace(this.ConnectionString))

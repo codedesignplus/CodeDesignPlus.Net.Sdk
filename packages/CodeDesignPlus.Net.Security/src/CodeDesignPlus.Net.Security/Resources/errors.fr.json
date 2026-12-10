@@ -4,6 +4,7 @@
     "9400": "L'en-tête X-Tenant n'est pas un identifiant valide.",
     "9401": "La copropriété indiquée n'existe pas.",
     "9402": "La licence de la copropriété a expiré : elle est en lecture seule. Renouvelez-la dans Paramètres › Organisation.",
-    "9403": "Licence expirée"
+    "9403": "Licence expirée",
+    "9404": "La copropriété n'a pas de fuseau horaire : ni sa ville ni son pays n'en ont un. Configurez-le dans Localisations."
   }
 }

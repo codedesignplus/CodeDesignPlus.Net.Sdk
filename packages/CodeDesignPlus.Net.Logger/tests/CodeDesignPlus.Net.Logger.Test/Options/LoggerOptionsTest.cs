@@ -38,6 +38,36 @@ public class LoggerOptionsTest
     }
 
     [Fact]
+    public void LoggerOptions_DefaultBatchSizeLimit_Is200()
+    {
+        // Arrange
+        var options = new LoggerOptions();
+
+        // Assert
+        Assert.Equal(200, options.BatchSizeLimit);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1001)]
+    public void LoggerOptions_BatchSizeLimitOutOfRange_Invalid(int batchSizeLimit)
+    {
+        // Arrange
+        var options = new LoggerOptions()
+        {
+            Enable = true,
+            OTelEndpoint = "https://localhost:4317",
+            BatchSizeLimit = batchSizeLimit
+        };
+
+        // Act
+        var results = options.Validate();
+
+        // Assert
+        Assert.Contains(results, result => result.MemberNames.Contains(nameof(LoggerOptions.BatchSizeLimit)));
+    }
+
+    [Fact]
     public void LoggerOptions_ValidValues_Valid()
     {
         // Arrange

@@ -5,7 +5,6 @@
     <PublishAot>false</PublishAot>
      <Nullable>enable</Nullable>
 
-    <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
 	<Authors>CodeDesignPlus</Authors>
 	<Description>A Domain-Driven Design (DDD) Shared Kernel providing enterprise-grade, immutable Value Objects (such as Money, Currency, and Location) to ensure domain consistency across all microservices.</Description>
@@ -35,11 +34,11 @@
 	<DocumentationFile>..\..\docs\CSharp Doc\CodeDesignPlus.Net.ValueObjects.xml</DocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Options" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="9.0.7" />
-    <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="9.0.7" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+    <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\..\CodeDesignPlus.Net.Core\src\CodeDesignPlus.Net.Core.Abstractions\CodeDesignPlus.Net.Core.Abstractions.csproj" />

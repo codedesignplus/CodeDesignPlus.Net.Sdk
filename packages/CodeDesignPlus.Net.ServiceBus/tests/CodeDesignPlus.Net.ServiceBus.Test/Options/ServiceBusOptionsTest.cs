@@ -122,4 +122,33 @@ public class ServiceBusOptionsTest
 
         Assert.Contains(results, x => x.MemberNames.Contains(nameof(ServiceBusOptions.LockDurationSeconds)));
     }
+
+    [Theory]
+    [InlineData(nameof(ServiceBusOptions.SubscriberIndexConfirmTimeoutMs), 99)]
+    [InlineData(nameof(ServiceBusOptions.SubscriberIndexConfirmTimeoutMs), 30001)]
+    [InlineData(nameof(ServiceBusOptions.SubscriberIndexConfirmedZeroSeconds), 29)]
+    [InlineData(nameof(ServiceBusOptions.SubscriberIndexConfirmedZeroSeconds), 3601)]
+    public void Validate_SubscriberIndexConfirmationOutOfRange_ReturnsError(string property, int value)
+    {
+        // Arrange
+        var options = new ServiceBusOptions { Enable = true, FullyQualifiedNamespace = "contoso.servicebus.windows.net" };
+
+        typeof(ServiceBusOptions).GetProperty(property)!.SetValue(options, value);
+
+        // Act
+        var results = Validate(options);
+
+        // Assert
+        Assert.Contains(results, x => x.MemberNames.Contains(property));
+    }
+
+    [Fact]
+    public void Validate_SubscriberIndexConfirmationDefaults_AreTwoSecondsAndFiveMinutes()
+    {
+        // Arrange & Act
+        var options = new ServiceBusOptions();
+
+        // Assert
+        Assert.Equal((2000, 300), (options.SubscriberIndexConfirmTimeoutMs, options.SubscriberIndexConfirmedZeroSeconds));
+    }
 }

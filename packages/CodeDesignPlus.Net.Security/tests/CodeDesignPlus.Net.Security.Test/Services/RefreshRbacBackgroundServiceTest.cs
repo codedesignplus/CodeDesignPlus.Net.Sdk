@@ -23,12 +23,15 @@ public class RefreshRbacBackgroundServiceTest
     [Fact]
     public async Task ExecuteAsync_ShouldLogInformation_WhenServiceIsStopping()
     {
-        // Arrange
-        using var stoppingTokenSource = new CancellationTokenSource();
-        await stoppingTokenSource.CancelAsync();
+        // Arrange: since .NET 10 ExecuteAsync runs on its own task and never starts if the token is already
+        // cancelled, so wait until the service is running before stopping it.
+        var running = new TaskCompletionSource();
+        mockRbacService.Setup(r => r.LoadRbacAsync(It.IsAny<CancellationToken>())).Callback(() => running.TrySetResult()).Returns(Task.CompletedTask);
 
         // Act
-        await service.StartAsync(stoppingTokenSource.Token);
+        await service.StartAsync(CancellationToken.None);
+        await running.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await service.StopAsync(CancellationToken.None);
 
         // Assert
         mockLogger.VerifyLogging("RefreshRbacBackgroundService is stopping", LogLevel.Information, Times.Once());

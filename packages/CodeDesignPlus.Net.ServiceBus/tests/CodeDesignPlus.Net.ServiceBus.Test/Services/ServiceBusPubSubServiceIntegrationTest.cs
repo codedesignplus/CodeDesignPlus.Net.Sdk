@@ -113,6 +113,32 @@ public class ServiceBusPubSubServiceIntegrationTest(ServiceBusCollectionFixture 
     }
 
     [Fact]
+    public async Task SendBatchAsync_OutboxMessages_HandlerReceivesEveryEvent()
+    {
+        // La bandeja envía en un lote de Service Bus y cada evento llega por separado, con su identificador (pendings/794).
+        await using var provider = this.BuildProvider();
+        var message = provider.GetRequiredService<IMessage>();
+        var transport = provider.GetRequiredService<IOutboxTransport>();
+        var resolver = provider.GetRequiredService<IDomainEventResolver>();
+        var memory = provider.GetRequiredService<IMemoryHandler>();
+
+        await message.SubscribeAsync<UserCreatedDomainEvent, UserCreatedDomainEventHandler>(CancellationToken.None);
+
+        var events = Enumerable.Range(0, 3).Select(i => new UserCreatedDomainEvent(Guid.NewGuid(), $"Batch {i}")).ToList();
+        var outboxMessages = events.Select(x => new Core.Abstractions.Outbox.OutboxMessage(x.EventId, resolver.GetKeyDomainEvent(x.GetType()), nameof(UserCreatedDomainEvent), x.AggregateId, JsonSerializer.Serialize(x), [], SystemClock.Instance.GetCurrentInstant(), 0)).ToList();
+
+        var failures = await transport.SendBatchAsync(outboxMessages, CancellationToken.None);
+
+        await WaitUntilAsync(() => events.All(x => memory.Memory.ContainsKey(x.AggregateId)), TimeSpan.FromSeconds(30));
+
+        var received = events.Select(x => memory.Memory.TryGetValue(x.AggregateId, out var value) ? ((UserCreatedDomainEvent)value).EventId : Guid.Empty);
+
+        Assert.Equal((0, string.Join(",", events.Select(x => x.EventId))), (failures.Count, string.Join(",", received)));
+
+        await message.UnsubscribeAsync<UserCreatedDomainEvent, UserCreatedDomainEventHandler>(CancellationToken.None);
+    }
+
+    [Fact]
     public async Task SubscribeAsync_AutoProvision_CreatesTopicAndSubscription()
     {
         // Evento propio: si compartiera la suscripcion con las demas pruebas, la primera que la creara fijaria

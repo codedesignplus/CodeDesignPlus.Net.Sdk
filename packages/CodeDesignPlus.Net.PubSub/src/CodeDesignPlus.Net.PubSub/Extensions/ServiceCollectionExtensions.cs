@@ -94,6 +94,10 @@ public static class ServiceCollectionExtensions
         if (options.Outbox.Enable)
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, OutboxDispatcherBackgroundService>());
 
+        // Las métricas de la bandeja (pendings/794); sin IOutboxStore, el servicio no lee nada ni crea las métricas.
+        if (options.Outbox.Enable && options.Outbox.StatsIntervalSeconds > 0)
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, OutboxStatsBackgroundService>());
+
         return services;
     }
 

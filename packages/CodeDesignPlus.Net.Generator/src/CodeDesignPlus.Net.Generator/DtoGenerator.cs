@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using System.Linq;
+using System.Xml.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -93,6 +94,9 @@ namespace CodeDesignPlus.Net.Generator
             var dtoName = command.ContainingType != null ? $"{command.ContainingType.Name}Dto" : Regex.Replace(command.Name, PATTERN, "Dto", RegexOptions.None, System.TimeSpan.FromSeconds(1));
             codeBuilder.AppendLine($"namespace CodeDesignPlus.Microservice.Api.Dtos");
             codeBuilder.AppendLine("{");
+
+            AddTypeDocumentation(codeBuilder, command);
+
             codeBuilder.AppendLine($"public class {dtoName}");
             codeBuilder.AppendLine("{");
             
@@ -102,6 +106,33 @@ namespace CodeDesignPlus.Net.Generator
             codeBuilder.AppendLine("}");
 
             context.AddSource($"{dtoName}.g.cs", SourceText.From(codeBuilder.ToString(), Encoding.UTF8));
+        }
+
+        /// <summary>
+        /// The elements of the documentation of the command that describe the type and reach the DTO.
+        /// </summary>
+        private static readonly string[] TypeDocumentation = { "summary", "remarks", "example" };
+
+        /// <summary>
+        /// Copies the documentation of the command to the DTO: its <c>summary</c>, its <c>remarks</c> and its
+        /// <c>example</c>.
+        /// </summary>
+        /// <remarks>
+        /// The DTO is the body the OpenAPI document describes: without this, the schema of the body had no description
+        /// and Scalar showed it as a bare object. The <c>param</c> elements are not copied here; each one goes to its
+        /// property.
+        /// </remarks>
+        /// <param name="codeBuilder">StringBuilder to add the documentation.</param>
+        /// <param name="command">The command class to generate the DTO.</param>
+        private static void AddTypeDocumentation(StringBuilder codeBuilder, INamedTypeSymbol command)
+        {
+            var documentation = Parse(command.GetDocumentationCommentXml());
+
+            if (documentation == null)
+                return;
+
+            foreach (var name in TypeDocumentation)
+                Write(codeBuilder, Trim(documentation.Element(name)), string.Empty);
         }
 
         /// <summary>
@@ -115,8 +146,12 @@ namespace CodeDesignPlus.Net.Generator
                 .OfType<IPropertySymbol>()
                 .Where(prop => prop.DeclaredAccessibility == Accessibility.Public && !prop.IsStatic && !prop.IsReadOnly && prop.Name != "EqualityContract");
 
+            var commandDocumentation = Parse(command.GetDocumentationCommentXml());
+
             foreach (var property in properties)
             {
+                AddDocumentation(codeBuilder, property, commandDocumentation);
+
                 // El DTO es lo que recibe el controller y lo que describe el Swagger: los atributos de contrato del
                 // comando tienen que llegar a él. Sin esto, un [NotMoney] en el comando no lo veía el Swagger y el
                 // long quedaba descrito como centavos (regla 74, Kappali pendings/754).
@@ -124,6 +159,85 @@ namespace CodeDesignPlus.Net.Generator
                     codeBuilder.AppendLine($"\t\t [global::{attribute.AttributeClass.ToDisplayString()}]");
 
                 codeBuilder.AppendLine($"\t\t public {property.Type.ToDisplayString()} {property.Name} {{ get; set; }}");
+            }
+        }
+
+        /// <summary>
+        /// Copies the documentation of a property of the command to the property of the DTO: its <c>summary</c> and its
+        /// <c>example</c>.
+        /// </summary>
+        /// <remarks>
+        /// The DTO is what the OpenAPI document describes, and it is generated: without this, its properties had no
+        /// description and their examples were <c>"string"</c>. A property of a class is documented on itself; a
+        /// property of a positional record, in the <c>param</c> of the record, with its <c>example</c> inside:
+        /// <c>&lt;param name="Code"&gt;The code. &lt;example&gt;CC&lt;/example&gt;&lt;/param&gt;</c>. The documentation
+        /// exists only when the project generates its XML documentation (<c>GenerateDocumentationFile</c>).
+        /// </remarks>
+        /// <param name="codeBuilder">StringBuilder to add the documentation.</param>
+        /// <param name="property">The property of the command.</param>
+        /// <param name="commandDocumentation">The documentation of the command, or <c>null</c>.</param>
+        private static void AddDocumentation(StringBuilder codeBuilder, IPropertySymbol property, XElement commandDocumentation)
+        {
+            var element = Parse(property.GetDocumentationCommentXml());
+            var summary = element?.Element("summary");
+            var example = element?.Element("example");
+
+            if (summary == null && commandDocumentation != null)
+            {
+                var param = commandDocumentation.Elements("param").FirstOrDefault(x => (string)x.Attribute("name") == property.Name);
+
+                if (param != null)
+                {
+                    example = param.Element("example");
+
+                    summary = new XElement("summary", param.Nodes().Where(x => !(x is XElement e && e.Name.LocalName == "example")));
+                }
+            }
+
+            // The property of a positional record gets the param of the record as its summary, example included.
+            var inner = summary?.Element("example");
+
+            if (inner != null)
+            {
+                example = example ?? new XElement(inner);
+                inner.Remove();
+            }
+
+            Write(codeBuilder, Trim(summary));
+            Write(codeBuilder, example);
+        }
+
+        private static void Write(StringBuilder codeBuilder, XElement element, string indent = "\t\t ")
+        {
+            if (element == null || string.IsNullOrWhiteSpace(element.Value))
+                return;
+
+            var xml = element.ToString(SaveOptions.DisableFormatting).Replace("\r\n", "\n");
+
+            foreach (var line in xml.Split('\n'))
+                codeBuilder.AppendLine($"{indent}/// {line.Trim()}");
+        }
+
+        private static XElement Trim(XElement element)
+        {
+            if (element?.LastNode is XText last)
+                last.Value = last.Value.TrimEnd();
+
+            return element;
+        }
+
+        private static XElement Parse(string xml)
+        {
+            if (string.IsNullOrWhiteSpace(xml))
+                return null;
+
+            try
+            {
+                return XElement.Parse(xml);
+            }
+            catch (System.Xml.XmlException)
+            {
+                return null;
             }
         }
 

@@ -37,7 +37,7 @@ public class ClaudeProvider : IAIProvider
             Model = model,
             MaxTokens = agentOptions.MaxTokens,
             Temperature = (decimal)agentOptions.Temperature,
-            SystemMessage = systemMessage ?? string.Empty,
+            System = string.IsNullOrWhiteSpace(systemMessage) ? null : [new SystemMessage(systemMessage)],
             Messages = anthropicMessages
         };
 
@@ -45,7 +45,7 @@ public class ClaudeProvider : IAIProvider
         {
             var response = await client.Messages.GetClaudeMessageAsync(request, ctx: cancellationToken);
 
-            var content = response.Content?.FirstOrDefault()?.ToString() ?? string.Empty;
+            var content = response.Content?.OfType<TextContent>().FirstOrDefault()?.Text ?? string.Empty;
 
             return new ChatResponse
             {

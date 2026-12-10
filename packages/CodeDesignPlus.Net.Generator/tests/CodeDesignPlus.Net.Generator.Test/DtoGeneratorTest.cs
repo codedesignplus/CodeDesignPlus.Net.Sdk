@@ -187,4 +187,126 @@ public class DtoGeneratorTest
         Assert.Null(generatorResult.Exception);
     }
     
+    /// <summary>
+    /// The documentation of the command reaches the DTO, which is what the OpenAPI document describes: the summary and
+    /// the example of each property, from the property of a class or from the param of a positional record.
+    /// </summary>
+    [Theory]
+    [InlineData("Record")]
+    [InlineData("Class")]
+    public void Execute_DocumentedCommand_CopiesTheDocumentationToTheDto(string commandType)
+    {
+        var sourceRecord = """
+        namespace CodeDesignPlus.Microservice.Application.Commands
+        {
+           /// <summary>Creates a user.</summary>
+           /// <param name="Code">The <c>code</c> of the user. <example>CC</example></param>
+           /// <param name="Age">The age.</param>
+           [DtoGeneratorAttribute]
+           public record CreateUserCommand(string Code, int Age);
+        }
+        """;
+
+        var sourceClass = """
+        namespace CodeDesignPlus.Microservice.Application.Commands
+        {
+            [DtoGeneratorAttribute]
+            public class CreateUserCommand
+            {
+                /// <summary>The <c>code</c> of the user.</summary>
+                /// <example>CC</example>
+                public string Code { get; set; }
+
+                /// <summary>The age.</summary>
+                public int Age { get; set; }
+            }
+        }
+        """;
+
+        var syntaxTree = SyntaxFactory.ParseSyntaxTree(commandType == "Record" ? sourceRecord : sourceClass, new CSharpParseOptions(documentationMode: DocumentationMode.Parse));
+
+        var compilation = CSharpCompilation.Create("CodeDesignPlus.Net.Dummy",
+            syntaxTrees: [syntaxTree],
+            references: [MetadataReference.CreateFromFile(typeof(object).Assembly.Location), MetadataReference.CreateFromFile(typeof(DtoGenerator).Assembly.Location)],
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new DtoGenerator().AsSourceGenerator()], parseOptions: new CSharpParseOptions(documentationMode: DocumentationMode.Parse));
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out _);
+
+        var generated = Assert.Single(driver.GetRunResult().Results[0].GeneratedSources).SourceText.ToString();
+
+        Assert.True(generated.Contains("/// <summary>The <c>code</c> of the user.</summary>"), generated);
+        Assert.Contains("/// <example>CC</example>", generated);
+        Assert.Contains("/// <summary>The age.</summary>", generated);
+        Assert.Equal(1, generated.Split("<example>").Length - 1);
+    }
+
+    /// <summary>
+    /// The summary, the remarks and the example of the command reach the DTO, which is the body the OpenAPI document
+    /// describes: without them Scalar showed the body without a description. The params stay on their properties.
+    /// </summary>
+    [Theory]
+    [InlineData("Record")]
+    [InlineData("Class")]
+    public void Execute_DocumentedCommand_CopiesTheTypeDocumentationToTheDto(string commandType)
+    {
+        var sourceRecord = """
+        namespace CodeDesignPlus.Microservice.Application.Commands
+        {
+           /// <summary>
+           /// Creates a user with its <c>code</c>.
+           /// </summary>
+           /// <remarks>The code is unique.</remarks>
+           /// <example>{"code":"CC"}</example>
+           /// <param name="Code">The code of the user.</param>
+           [DtoGeneratorAttribute]
+           public record CreateUserCommand(string Code);
+        }
+        """;
+
+        var sourceClass = """
+        namespace CodeDesignPlus.Microservice.Application.Commands
+        {
+            /// <summary>
+            /// Creates a user with its <c>code</c>.
+            /// </summary>
+            /// <remarks>The code is unique.</remarks>
+            /// <example>{"code":"CC"}</example>
+            [DtoGeneratorAttribute]
+            public class CreateUserCommand
+            {
+                /// <summary>The code of the user.</summary>
+                public string Code { get; set; }
+            }
+        }
+        """;
+
+        var parseOptions = new CSharpParseOptions(documentationMode: DocumentationMode.Parse);
+        var syntaxTree = SyntaxFactory.ParseSyntaxTree(commandType == "Record" ? sourceRecord : sourceClass, parseOptions);
+
+        var compilation = CSharpCompilation.Create("CodeDesignPlus.Net.Dummy",
+            syntaxTrees: [syntaxTree],
+            references: [MetadataReference.CreateFromFile(typeof(object).Assembly.Location), MetadataReference.CreateFromFile(typeof(DtoGenerator).Assembly.Location)],
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new DtoGenerator().AsSourceGenerator()], parseOptions: parseOptions);
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+
+        var generated = Assert.Single(driver.GetRunResult().Results[0].GeneratedSources).SourceText.ToString();
+        var lines = generated.Split('\n').Select(x => x.Trim()).ToList();
+        var type = lines.FindIndex(x => x == "public class CreateUserDto");
+
+        Assert.Equal(
+            ["/// <summary>", "/// Creates a user with its <c>code</c>.</summary>", "/// <remarks>The code is unique.</remarks>", "/// <example>{\"code\":\"CC\"}</example>"],
+            lines.GetRange(type - 4, 4));
+
+        Assert.Contains("/// <summary>The code of the user.</summary>", lines);
+        Assert.DoesNotContain(lines, x => x.Contains("<param"));
+
+        // The generated DTO compiles with its documentation and the compiler reads its summary.
+        var dto = output.GetTypeByMetadataName("CodeDesignPlus.Microservice.Api.Dtos.CreateUserDto");
+
+        Assert.NotNull(dto);
+        Assert.Contains("Creates a user with its <c>code</c>.", dto.GetDocumentationCommentXml());
+    }
 }

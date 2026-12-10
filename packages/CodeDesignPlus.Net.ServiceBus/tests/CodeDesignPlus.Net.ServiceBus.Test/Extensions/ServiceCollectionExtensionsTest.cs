@@ -1,4 +1,4 @@
-namespace CodeDesignPlus.Net.ServiceBus.Test.Extensions;
+﻿namespace CodeDesignPlus.Net.ServiceBus.Test.Extensions;
 
 public class ServiceCollectionExtensionsTest
 {
@@ -41,6 +41,42 @@ public class ServiceCollectionExtensionsTest
 
         Assert.DoesNotContain(services, x => x.ServiceType == typeof(IMessage));
         Assert.DoesNotContain(services, x => x.ServiceType == typeof(IServiceBusPubSub));
+    }
+
+    [Fact]
+    public void AddServiceBus_SkipTopicsWithoutSubscribers_RegistersTheIndex()
+    {
+        var services = new ServiceCollection();
+
+        services.AddServiceBus<Startup>(ConfigurationUtil.GetConfiguration());
+
+        Assert.Contains(services, x => x.ServiceType == typeof(ITopicSubscriberIndex));
+        Assert.Contains(services, x => x.ImplementationType == typeof(TopicSubscriberIndexBackgroundService));
+    }
+
+    [Fact]
+    public void AddServiceBus_DoNotSkipTopicsWithoutSubscribers_PublishesEverything()
+    {
+        var options = new ServiceBusOptions
+        {
+            Enable = true,
+            FullyQualifiedNamespace = "test.servicebus.windows.net",
+            RegisterHealthCheck = false,
+            SkipTopicsWithoutSubscribers = false
+        };
+
+        var configuration = ConfigurationUtil.GetConfiguration(new
+        {
+            Core = ConfigurationUtil.CoreOptions,
+            ServiceBus = options
+        });
+
+        var services = new ServiceCollection();
+
+        services.AddServiceBus<Startup>(configuration);
+
+        Assert.DoesNotContain(services, x => x.ServiceType == typeof(ITopicSubscriberIndex));
+        Assert.DoesNotContain(services, x => x.ImplementationType == typeof(TopicSubscriberIndexBackgroundService));
     }
 
     [Fact]

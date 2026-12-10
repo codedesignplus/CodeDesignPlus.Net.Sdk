@@ -24,7 +24,10 @@ public class RedisCacheManager(IRedisFactory factory, ILogger<RedisCacheManager>
     /// Clears all data from the Redis cache.
     /// </summary>
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
-    /// <exception cref="ArgumentNullException">The key is <c>null</c> or empty.</exception>
+    /// <remarks>
+    /// <c>FLUSHDB</c> is an admin command: since StackExchange.Redis 3 it fails unless the connection string
+    /// includes <c>allowAdmin=true</c>.
+    /// </remarks>
     public Task ClearAsync()
     {
         if (this.redis.Database == null)
@@ -153,7 +156,7 @@ public class RedisCacheManager(IRedisFactory factory, ILogger<RedisCacheManager>
 
         logger.LogDebug("The key {InternalKey} will be stored in the cache for {Expiration_Value_TotalSeconds} seconds", internalKey, expiration.Value.TotalSeconds);
 
-        return WriteAsync(internalKey, () => this.redis.Database.StringSetAsync(internalKey, JsonSerializer.Serialize(value), expiration));
+        return WriteAsync(internalKey, () => this.redis.Database.StringSetAsync(internalKey, JsonSerializer.Serialize(value), expiration.Value));
     }
 
     /// <inheritdoc/>
@@ -197,7 +200,7 @@ public class RedisCacheManager(IRedisFactory factory, ILogger<RedisCacheManager>
 
         logger.LogDebug("The global key {Key} will be stored in the cache for {Seconds} seconds", key, expiration.Value.TotalSeconds);
 
-        return WriteAsync(key, () => this.redis.Database.StringSetAsync(key, JsonSerializer.Serialize(value), expiration));
+        return WriteAsync(key, () => this.redis.Database.StringSetAsync(key, JsonSerializer.Serialize(value), expiration.Value));
     }
 
     /// <inheritdoc/>

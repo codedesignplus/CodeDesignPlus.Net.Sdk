@@ -164,6 +164,48 @@ public class ServiceCollectionExtensionsTest
     }
 
     [Fact]
+    public void AddPubSubOverride_OutboxEnabled_RegistersTheStatsRefresh()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        var configuration = ConfigurationUtil.GetConfiguration();
+
+        // Act
+        services.AddPubSub(configuration, x => x.Outbox.Enable = true);
+
+        // Assert
+        Assert.Contains(services, x => x.ImplementationType == typeof(OutboxStatsBackgroundService));
+    }
+
+    [Fact]
+    public void AddPubSubOverride_StatsIntervalZero_NoStatsRefresh()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        var configuration = ConfigurationUtil.GetConfiguration();
+
+        // Act
+        services.AddPubSub(configuration, x => x.Outbox.StatsIntervalSeconds = 0);
+
+        // Assert
+        Assert.DoesNotContain(services, x => x.ImplementationType == typeof(OutboxStatsBackgroundService));
+    }
+
+    [Fact]
+    public void AddPubSubOverride_OutboxDisabled_NoStatsRefresh()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        var configuration = ConfigurationUtil.GetConfiguration();
+
+        // Act
+        services.AddPubSub(configuration, x => x.Outbox.Enable = false);
+
+        // Assert
+        Assert.DoesNotContain(services, x => x.ImplementationType == typeof(OutboxStatsBackgroundService));
+    }
+
+    [Fact]
     public void AddPubSubOverride_OutboxOutOfRange_Throws()
     {
         // Arrange

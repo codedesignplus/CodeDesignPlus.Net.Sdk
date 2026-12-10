@@ -387,7 +387,7 @@ public class RedisCacheManagerTest
 
         // Assert
         loggerMock.VerifyLogging($"The key {GetKey(expected)} will be stored in the cache for {redisCacheOptions.Expiration.TotalSeconds} seconds", LogLevel.Debug, Times.Once());
-        databaseMock.Verify(x => x.StringSetAsync(GetKey(expected), JsonSerializer.Serialize(data), redisCacheOptions.Expiration, false, When.Always, CommandFlags.None), Times.Once());
+        databaseMock.Verify(x => x.StringSetAsync(GetKey(expected), JsonSerializer.Serialize(data), new Expiration(redisCacheOptions.Expiration), default(ValueCondition), CommandFlags.None), Times.Once());
     }
 
     [Fact]
@@ -402,8 +402,8 @@ public class RedisCacheManagerTest
         await cacheManager.SetGlobalAsync(key, data);
 
         // Assert
-        databaseMock.Verify(x => x.StringSetAsync(key, JsonSerializer.Serialize(data), redisCacheOptions.Expiration, false, When.Always, CommandFlags.None), Times.Once());
-        databaseMock.Verify(x => x.StringSetAsync(GetKey(key), It.IsAny<RedisValue>(), It.IsAny<TimeSpan?>(), It.IsAny<bool>(), It.IsAny<When>(), It.IsAny<CommandFlags>()), Times.Never());
+        databaseMock.Verify(x => x.StringSetAsync(key, JsonSerializer.Serialize(data), new Expiration(redisCacheOptions.Expiration), default(ValueCondition), CommandFlags.None), Times.Once());
+        databaseMock.Verify(x => x.StringSetAsync(GetKey(key), It.IsAny<RedisValue>(), It.IsAny<Expiration>(), It.IsAny<ValueCondition>(), It.IsAny<CommandFlags>()), Times.Never());
     }
 
     [Fact]

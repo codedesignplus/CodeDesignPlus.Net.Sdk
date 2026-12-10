@@ -47,8 +47,21 @@ public class OutboxOptions
     [Range(1, 86400)]
     public uint MaxRetryDelaySeconds { get; set; } = 600;
     /// <summary>
-    /// Cuántos días se guarda un mensaje después de enviado. Los fallidos no se borran nunca.
+    /// Cuántos mensajes reclama y envía el despachador de una vez (pendings/794).
     /// </summary>
-    [Range(1, 365)]
-    public uint SentRetentionDays { get; set; } = 7;
+    /// <remarks>
+    /// Reclamar de a uno costaba una escritura en la base por mensaje, y en DocumentDB cada una tardaba 82 ms. Con lotes, el
+    /// costo de la base se reparte entre todos los del lote y los del mismo destino salen en un solo envío.
+    /// </remarks>
+    [Range(1, 1000)]
+    public uint BatchSize { get; set; } = 100;
+    /// <summary>
+    /// Cada cuántos segundos se lee el estado de la bandeja para publicarlo como métrica (pendings/794). Cero lo apaga.
+    /// </summary>
+    /// <remarks>
+    /// Las métricas <c>codedesignplus.outbox.*</c> devuelven lo que dejó la última lectura: el colector de métricas no toca
+    /// la base. Cada réplica lee la misma bandeja, así que todas reportan la misma cifra.
+    /// </remarks>
+    [Range(0, 3600)]
+    public uint StatsIntervalSeconds { get; set; } = 60;
 }
