@@ -4,6 +4,7 @@
     "9400": "The X-Tenant header is not a valid identifier.",
     "9401": "The requested tenant does not exist.",
     "9402": "The property's license has expired: it is read-only. Renew it in Settings › Organization.",
-    "9403": "License expired"
+    "9403": "License expired",
+    "9404": "The property has no time zone: neither its city nor its country has one. Set it up in Locations."
   }
 }

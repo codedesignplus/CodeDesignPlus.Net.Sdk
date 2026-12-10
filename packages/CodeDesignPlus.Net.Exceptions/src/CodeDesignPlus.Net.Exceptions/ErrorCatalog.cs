@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
-using System.Text.Json;
+using Newtonsoft.Json;
 
 namespace CodeDesignPlus.Net.Exceptions;
 
@@ -209,7 +209,11 @@ public static class ErrorCatalog
 
     private static Dictionary<string, string> Read(Stream stream, string resource)
     {
-        var file = JsonSerializer.Deserialize<ErrorCatalogFile>(stream, JsonOptions)
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        using var json = new JsonTextReader(reader);
+
+        // Newtonsoft matches the names without case, and skips comments and trailing commas.
+        var file = JsonSerializer.CreateDefault().Deserialize<ErrorCatalogFile>(json)
             ?? throw new InvalidOperationException($"The error catalog '{resource}' is empty or is not valid JSON.");
 
         return file.Errors ?? [];
@@ -222,13 +226,6 @@ public static class ErrorCatalog
         foreach (var entry in entries)
             catalog[entry.Key] = entry.Value;
     }
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-    };
 
     private sealed class ErrorCatalogFile
     {

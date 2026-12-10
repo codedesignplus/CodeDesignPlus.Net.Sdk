@@ -24,10 +24,13 @@
   "private": true,
   "devDependencies": {
     "@codedesignplus/netcore": "^1.0.3-rc.0",
-    "@nrwl/workspace": "^16.10.0",
-    "@nx/js": "16.10.0",
-    "nx": "16.10.0",
-    "nx-cloud": "latest",
+    "@nx/workspace": "24.1.1",
+    "nx": "24.1.1",
     "which": "^5.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "minimatch@>=11.0.6 <11.0.10": "^11.0.10"
+    }
   }
 }

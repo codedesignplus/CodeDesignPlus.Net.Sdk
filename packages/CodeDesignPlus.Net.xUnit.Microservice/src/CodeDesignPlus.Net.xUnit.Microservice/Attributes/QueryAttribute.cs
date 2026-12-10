@@ -1,7 +1,8 @@
 namespace CodeDesignPlus.Net.xUnit.Microservice.Attributes;
 
 /// <summary>
-/// A custom attribute for providing data to test methods that validate queries.
+/// A custom attribute for providing data to test methods that validate queries: the types that implement
+/// <see cref="IQuery{TResponse}"/> (Mediator).
 /// </summary>
 /// <typeparam name="TAssemblyScan">The type of the assembly to scan for queries.</typeparam>
 [AttributeUsage(AttributeTargets.Method)]
@@ -17,7 +18,7 @@ public class QueryAttribute<TAssemblyScan> : DataAttribute
         var queries = typeof(TAssemblyScan).Assembly
             .GetTypes()
             .Where(x => !x.FullName.StartsWith("Castle") || !x.FullName.Contains("DynamicProxyGenAssembly"))
-            .Where(x => x.GetInterfaces().ToList().Exists(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IRequest<>)) && !x.IsInterface && !x.IsAbstract)
+            .Where(x => typeof(IBaseQuery).IsAssignableFrom(x) && !x.IsInterface && !x.IsAbstract)
             .ToList();
 
         foreach (var query in queries)

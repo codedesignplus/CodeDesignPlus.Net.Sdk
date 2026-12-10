@@ -106,7 +106,7 @@ public class RedisContainer : DockerCompose
 
         var instance = new Instance()
         {
-            ConnectionString = $"localhost:{Port},ssl=true,password=12345678,resolveDns=false,sslprotocols=tls12|tls13",
+            ConnectionString = $"localhost:{Port},ssl=true,password=12345678,resolveDns=false,sslprotocols=tls12|tls13,allowAdmin=true",
             Certificate = pfx,
             PasswordCertificate = password,
         };

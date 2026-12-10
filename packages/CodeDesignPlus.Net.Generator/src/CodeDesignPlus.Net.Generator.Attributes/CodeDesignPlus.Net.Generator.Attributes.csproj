@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<!--
+	  The attributes the consumer writes in its code ([DtoGenerator]). They live apart from the generator so that the
+	  assembly that reaches the runtime output has no dependency on Roslyn: the generator itself is only an analyzer.
+	  This project is not a package of its own; CodeDesignPlus.Net.Generator ships its assembly in lib/netstandard2.0.
+	-->
+	<PropertyGroup>
+		<LangVersion>9</LangVersion>
+		<TargetFramework>netstandard2.0</TargetFramework>
+		<Authors>CodeDesignPlus</Authors>
+		<Copyright>© CodeDesignPlus. All rights reserved.</Copyright>
+		<IsPackable>false</IsPackable>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<PublishRepositoryUrl>true</PublishRepositoryUrl>
+		<EmbedUntrackedSources>true</EmbedUntrackedSources>
+		<!-- The package has no symbols package (see CodeDesignPlus.Net.Generator.csproj): the PDB travels inside the DLL. -->
+		<DebugType>embedded</DebugType>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+		<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
+	</ItemGroup>
+</Project>

@@ -405,6 +405,74 @@ public class TenantTest
         Assert.Equal("CountryTZ", result);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void TimeZone_ReturnsCountryTimeZone_WhenCityTimeZoneIsEmpty(string cityTimeZone)
+    {
+        // Arrange
+        this.LoadTenant(cityTimeZone, "America/Mexico_City");
+
+        // Act
+        var result = tenantService.TimeZone;
+
+        // Assert
+        Assert.Equal("America/Mexico_City", result);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", "")]
+    [InlineData(" ", " ")]
+    [InlineData(null, "")]
+    public void TimeZone_Throws_WhenNeitherCityNorCountryHasTimeZone(string? cityTimeZone, string? countryTimeZone)
+    {
+        // Arrange
+        this.LoadTenant(cityTimeZone, countryTimeZone);
+
+        // Act
+        var exception = Assert.Throws<CodeDesignPlus.Net.Exceptions.CodeDesignPlusException>(() => tenantService.TimeZone);
+
+        // Assert
+        Assert.Equal(CodeDesignPlus.Net.Security.Errors.TenantTimeZoneNotConfigured.Code, exception.Code);
+        Assert.Equal(CodeDesignPlus.Net.Exceptions.Layer.Infrastructure, exception.Layer);
+    }
+
+    /// <summary>
+    /// Mexico tiene varias zonas: dos copropiedades del mismo pais toman cada una la de su ciudad, no la del pais.
+    /// </summary>
+    [Theory]
+    [InlineData("Tijuana", "America/Tijuana")]
+    [InlineData("Cancún", "America/Cancun")]
+    [InlineData("Hermosillo", "America/Hermosillo")]
+    [InlineData("Ciudad de México", "America/Mexico_City")]
+    public void TimeZone_ReturnsCityTimeZone_WhenCountryHasSeveralTimeZones(string cityName, string cityTimeZone)
+    {
+        // Arrange
+        this.LoadTenant(cityTimeZone, "America/Mexico_City", cityName);
+
+        // Act
+        var result = tenantService.TimeZone;
+
+        // Assert
+        Assert.Equal(cityTimeZone, result);
+    }
+
+    private void LoadTenant(string? cityTimeZone, string? countryTimeZone, string cityName = "Tijuana")
+    {
+        var city = City.Create(Guid.NewGuid(), cityName, cityTimeZone);
+        var currency = Currency.Create(Guid.NewGuid(), "Mexican Peso", "MXN", "$", 2, 484);
+        var country = Country.Create(Guid.NewGuid(), "Mexico", "MX", "MEX", 484, "+52", "America/Mexico_City", currency);
+        var tenant = new M.Tenant { Location = CreateLocation(country: country, city: city) };
+
+        // Country y Location exigen la zona al crearse, pero la copropiedad llega de la cache ya deserializada, sin
+        // pasar por Create: se fuerza el valor despues para cubrir ese caso.
+        typeof(Country).GetProperty(nameof(Country.Timezone))!.SetValue(country, countryTimeZone);
+
+        tenantService.GetType().GetField("tenant", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(tenantService, tenant);
+    }
+
     [Fact]
     public void Currency_ReturnsCountryCurrency()
     {

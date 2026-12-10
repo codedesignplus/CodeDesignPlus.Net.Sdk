@@ -1,4 +1,6 @@
-﻿namespace CodeDesignPlus.Net.ServiceBus.Extensions;
+﻿using Microsoft.Extensions.Hosting;
+
+namespace CodeDesignPlus.Net.ServiceBus.Extensions;
 
 /// <summary>
 /// Provides a set of extension methods for CodeDesignPlus.Net.ServiceBus.
@@ -50,6 +52,17 @@ public static class ServiceCollectionExtensions
 
         // Lo que guarda la bandeja de salida se envía tal cual por aquí (pendings/245).
         services.TryAddSingleton<IOutboxTransport>(x => x.GetRequiredService<ServiceBusPubSubService>());
+
+        if (options.SkipTopicsWithoutSubscribers)
+        {
+            // Lo que llega a un topic sin suscripciones Service Bus lo descarta: no se escribe en la bandeja (pendings/794).
+            services.TryAddSingleton<TopicSubscriberIndex>();
+            services.TryAddSingleton<ITopicSubscriberIndex>(x => x.GetRequiredService<TopicSubscriberIndex>());
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, TopicSubscriberIndexBackgroundService>());
+
+            if (options.RegisterHealthCheck)
+                services.AddHealthChecks().AddCheck<TopicSubscriberIndexHealthCheck>("ServiceBus-SubscriberIndex", tags: ["ready"]);
+        }
 
         if (options.RegisterHealthCheck)
         {

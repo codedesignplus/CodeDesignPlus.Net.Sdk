@@ -1,5 +1,8 @@
 ﻿using CodeDesignPlus.Net.PubSub.Extensions;
+using System.Reflection;
+using CodeDesignPlus.Net.PubSub.Test.Helpers.Assemblies;
 using CodeDesignPlus.Net.PubSub.Test.Helpers.Events;
+using CodeDesignPlus.Net.PubSub.Test.Helpers.Snapshots;
 
 namespace CodeDesignPlus.Net.PubSub.Test.Extensions;
 
@@ -43,6 +46,55 @@ public class PubSubExtensionsTest
 
         // Assert
         Assert.Contains(handlers, h => h == typeof(UserRegisteredEventHandler));
+    }
+
+    [Fact]
+    public void PartialAssembly_GetTypes_ThrowsReflectionTypeLoadException()
+    {
+        // Arrange
+        var assembly = PartialAssembly.Load();
+
+        // Act & Assert: the scenario the scans must survive.
+        Assert.Throws<ReflectionTypeLoadException>(() => assembly.GetTypes());
+    }
+
+    [Fact]
+    public void GetEvents_PartialAssemblyLoaded_ReturnsListOfEvents()
+    {
+        // Arrange
+        PartialAssembly.Load();
+
+        // Act
+        var events = PubSubExtensions.GetEvents();
+
+        // Assert
+        Assert.Contains(events, e => e == typeof(UserRegisteredEvent));
+    }
+
+    [Fact]
+    public void GetEventHandlers_PartialAssemblyLoaded_ReturnsListOfEventHandlers()
+    {
+        // Arrange
+        PartialAssembly.Load();
+
+        // Act
+        var handlers = PubSubExtensions.GetEventHandlers();
+
+        // Assert
+        Assert.Contains(handlers, h => h == typeof(UserRegisteredEventHandler));
+    }
+
+    [Fact]
+    public void GetSnapshotSources_PartialAssemblyLoaded_ReturnsSnapshotSources()
+    {
+        // Arrange
+        PartialAssembly.Load();
+
+        // Act
+        var sources = PubSubExtensions.GetSnapshotSources();
+
+        // Assert
+        Assert.Contains(sources, s => s == typeof(UserSnapshotSource));
     }
 
     [Fact]

@@ -16,13 +16,13 @@ public class PubSubOptionsTest
     }
 
     [Fact]
-    public void PubSubOptions_DefaultValues_OutboxEnabledAndSentKeptSevenDays()
+    public void PubSubOptions_DefaultValues_OutboxEnabledWithBatchesOfOneHundred()
     {
         // Arrange
         var options = new PubSubOptions();
 
         // Assert
-        Assert.Equal((true, 7u, 30u), (options.Outbox.Enable, options.Outbox.SentRetentionDays, options.PublishTimeoutSeconds));
+        Assert.Equal((true, 100u, 30u), (options.Outbox.Enable, options.Outbox.BatchSize, options.PublishTimeoutSeconds));
     }
 
     [Theory]
@@ -105,13 +105,58 @@ public class PubSubOptionsTest
 
     [Theory]
     [InlineData(0)]
-    [InlineData(366)]
-    public void OutboxOptions_SentRetentionDays_Invalid(uint days)
+    [InlineData(1001)]
+    public void OutboxOptions_BatchSize_Invalid(uint batchSize)
     {
         // Arrange
         var options = new OutboxOptions()
         {
-            SentRetentionDays = days
+            BatchSize = batchSize
+        };
+
+        // Act
+        var results = options.Validate();
+
+        // Assert
+        Assert.NotEmpty(results);
+    }
+
+    [Fact]
+    public void OutboxOptions_DefaultValues_StatsEveryMinute()
+    {
+        // Arrange
+        var options = new OutboxOptions();
+
+        // Act
+        var interval = options.StatsIntervalSeconds;
+
+        // Assert
+        Assert.Equal(60u, interval);
+    }
+
+    [Fact]
+    public void OutboxOptions_StatsIntervalZero_ValidAndTurnsItOff()
+    {
+        // Arrange
+        var options = new OutboxOptions()
+        {
+            StatsIntervalSeconds = 0
+        };
+
+        // Act
+        var results = options.Validate();
+
+        // Assert
+        Assert.Empty(results);
+    }
+
+    [Fact]
+    public void OutboxOptions_StatsIntervalTooLong_Invalid()
+    {
+        // Arrange
+        var options = new OutboxOptions()
+        {
+            StatsIntervalSeconds = 3601
         };
 
         // Act
