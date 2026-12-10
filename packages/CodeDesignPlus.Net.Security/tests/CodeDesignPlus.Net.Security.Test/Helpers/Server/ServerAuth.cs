@@ -47,7 +47,10 @@ public class ServerAuth
         new("scope", "api1")
     ];
 
-    public Task<string> GetAccessTokenAsync()
+    /// <summary>
+    /// Issues a valid access token; <paramref name="configure"/> lets a test break it (expired, another audience, another key).
+    /// </summary>
+    public Task<string> GetAccessTokenAsync(Action<SecurityTokenDescriptor>? configure = null)
     {
         var descriptor = new SecurityTokenDescriptor
         {
@@ -59,6 +62,8 @@ public class ServerAuth
             Expires = DateTime.UtcNow.AddHours(1),
             SigningCredentials = new X509SigningCredentials(this.certificate, SecurityAlgorithms.RsaSha256)
         };
+
+        configure?.Invoke(descriptor);
 
         var token = new JsonWebTokenHandler().CreateToken(descriptor);
 

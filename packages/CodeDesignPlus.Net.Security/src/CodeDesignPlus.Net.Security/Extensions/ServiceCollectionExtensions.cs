@@ -90,6 +90,7 @@ public static class ServiceCollectionExtensions
     public static IApplicationBuilder UseAuth(this IApplicationBuilder app)
     {
         app.UseAuthentication();
+        app.UseMiddleware<AuthenticationFailureMiddleware>();
         app.UseAuthorization();
 
         var options = app.ApplicationServices.GetRequiredService<IOptions<SecurityOptions>>().Value;
@@ -157,7 +158,7 @@ public static class ServiceCollectionExtensions
 
                     x.Events = new JwtBearerEvents
                     {
-                        OnAuthenticationFailed = AuthenticationFailed,
+                        OnChallenge = Challenge,
                         OnMessageReceived = context =>
                         {
                             var accessToken = context.Request.Query["access_token"];
@@ -185,20 +186,25 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Handles authentication failures by writing appropriate responses.
+    /// Answers the challenge of a request whose token failed with the same 401 the pipeline gives, instead of the bare
+    /// one of the handler; a request without token keeps the default challenge.
     /// </summary>
-    /// <param name="context">The authentication failed context.</param>
+    /// <remarks>
+    /// <see cref="AuthenticationFailureMiddleware"/> already stops these requests inside <see cref="UseAuth"/>; this
+    /// covers an application that calls <c>UseAuthentication</c> by itself. The failure is written here and not in
+    /// <c>OnAuthenticationFailed</c>, because after that event the pipeline goes on and the endpoint would write too.
+    /// </remarks>
+    /// <param name="context">The challenge context.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
-    internal static async Task AuthenticationFailed(AuthenticationFailedContext context)
+    internal static async Task Challenge(JwtBearerChallengeContext context)
     {
-        if (context.Response.HasStarted)
+        if (context.AuthenticateFailure is null)
+        {
             return;
+        }
 
-        var exception = context.Exception;
+        context.HandleResponse();
 
-        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-        context.Response.ContentType = "application/json";
-
-        await context.HandleTokenException(exception);
+        await context.HttpContext.WriteTokenExceptionAsync(context.AuthenticateFailure);
     }
 }
