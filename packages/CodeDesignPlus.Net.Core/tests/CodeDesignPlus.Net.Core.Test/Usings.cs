@@ -1,6 +1,7 @@
 ﻿global using CodeDesignPlus.Net.Core.Abstractions;
 global using CodeDesignPlus.Net.Core.Abstractions.Attributes;
 global using CodeDesignPlus.Net.Core.Abstractions.Options;
+global using CodeDesignPlus.Net.Core.Abstractions.Users;
 global using CodeDesignPlus.Net.Core.Exceptions;
 global using CodeDesignPlus.Net.Core.Extensions;
 global using CodeDesignPlus.Net.Core.Test.Helpers;
