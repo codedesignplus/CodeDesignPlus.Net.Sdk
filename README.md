@@ -91,3 +91,7 @@ Distributed under the MIT License. See `LICENSE` for more information.
 CodeDesignPlus - [@CodeDesignPlus](https://twitter.com/CodeDesignPlus) - wliscano@codedesignplus.com
 
 Project Link: [CodeDesignPlus.Net.Sdk](https://github.com/codedesignplus/CodeDesignPlus.Net.Sdk)
+## Versions
+
+- **10.0.0** — the SDK on .NET 10 (`net10.0`, Mediator, OpenAPI and Scalar). Use this line on .NET 10.
+- **9.1.0** — published by mistake from the same code as 10.0.0 (it targets `net10.0`, not `net9.0`) and unlisted. Projects on .NET 9 stay on 9.0.x.
