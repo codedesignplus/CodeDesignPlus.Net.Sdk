@@ -489,7 +489,9 @@ public class ServiceBusPubSubService : IServiceBusPubSub
     /// <returns>A task that represents the asynchronous operation.</returns>
     private async Task HandleFailureAsync<TEvent>(ProcessMessageEventArgs arguments, Exception exception, Activity activity, CancellationToken cancellationToken)
     {
-        var isBusinessError = exception is CodeDesignPlusException;
+        // Solo una regla de negocio rechaza igual en cada intento. Una CodeDesignPlusException de infraestructura
+        // (un proveedor que no responde) sigue el camino del reintento con espera, como cualquier otro fallo.
+        var isBusinessError = exception is CodeDesignPlusException { IsBusinessError: true };
 
         activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
 

@@ -16,6 +16,16 @@ public class CodeDesignPlusException : Exception
     public string Code { get; set; }
 
     /// <summary>
+    /// Gets a value indicating whether the exception is a business rule rejection, which yields the same answer however many times the operation is retried.
+    /// </summary>
+    /// <remarks>
+    /// Solo el dominio y la aplicacion deciden reglas de negocio. Una excepcion de infraestructura dice que una
+    /// dependencia no respondio (una base, un proveedor externo), y eso se arregla solo: quien consuma un mensaje
+    /// debe reintentarlo en vez de descartarlo.
+    /// </remarks>
+    public bool IsBusinessError => this.Layer is Layer.Domain or Layer.Application;
+
+    /// <summary>
     /// Gets the catalog error that caused the exception, when there is one.
     /// </summary>
     /// <remarks>

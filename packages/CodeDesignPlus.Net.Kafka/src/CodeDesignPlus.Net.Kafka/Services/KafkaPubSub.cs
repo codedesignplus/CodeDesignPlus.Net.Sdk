@@ -209,7 +209,7 @@ public class KafkaPubSub(ILogger<KafkaPubSub> logger, IDomainEventResolver domai
 
                 logger.LogInformation("{EventType} | End Listener the event {Topic}", typeof(TEvent).Name, topic);
             }
-            catch (CodeDesignPlusException ex)
+            catch (CodeDesignPlusException ex) when (ex.IsBusinessError)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                 logger.LogWarning(ex, "Warning processing event: {TEvent} | {Message}.", typeof(TEvent).Name, ex.Message);

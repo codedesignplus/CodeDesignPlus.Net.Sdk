@@ -248,7 +248,9 @@ public class RabbitPubSubService : IRabbitPubSub
         }
         catch (Exception ex)
         {
-            var isBusinessError = ex is CodeDesignPlusException;
+            // Solo una regla de negocio rechaza igual en cada intento. Una CodeDesignPlusException de infraestructura
+            // (un proveedor que no responde) se reencola como cualquier otro fallo.
+            var isBusinessError = ex is CodeDesignPlusException { IsBusinessError: true };
 
             if (isBusinessError)
             {

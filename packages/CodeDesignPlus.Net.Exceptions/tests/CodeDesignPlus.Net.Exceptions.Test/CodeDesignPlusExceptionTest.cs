@@ -53,4 +53,22 @@ public class CodeDesignPlusExceptionTest
         Assert.Equal(innerException, exception.InnerException);
 
     }
+
+    [Theory]
+    [InlineData(Layer.Domain, true)]
+    [InlineData(Layer.Application, true)]
+    [InlineData(Layer.Infrastructure, false)]
+    [InlineData(Layer.Api, false)]
+    [InlineData(Layer.None, false)]
+    public void IsBusinessError_ByLayer_OnlyDomainAndApplicationAreBusinessErrors(Layer layer, bool expected)
+    {
+        // Arrange
+        var exception = new CodeDesignPlusException(layer, "301", "Support is not responding right now");
+
+        // Act
+        var isBusinessError = exception.IsBusinessError;
+
+        // Assert
+        Assert.Equal(expected, isBusinessError);
+    }
 }
