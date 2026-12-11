@@ -1,6 +1,8 @@
 ﻿using CodeDesignPlus.Net.Core.Abstractions.Attributes;
 using CodeDesignPlus.Net.Exceptions;
 using RabbitMQ.Client.Exceptions;
+using CodeDesignPlus.Net.Observability.Abstractions;
+using CodeDesignPlus.Net.PubSub.Diagnostics;
 
 namespace CodeDesignPlus.Net.RabbitMQ.Services;
 
@@ -206,6 +208,10 @@ public class RabbitPubSubService : IRabbitPubSub
     where TEventHandler : IEventHandler<TEvent>
     {
         Activity activity = null;
+        TEvent @event = default;
+
+        var exchangeName = this.domainEventResolverService.GetKeyDomainEvent<TEvent>();
+        var queueName = typeof(TEventHandler).GetCustomAttribute<QueueNameAttribute>()?.GetQueueName(coreOptions.AppName, coreOptions.Business, coreOptions.Version);
 
         try
         {
@@ -219,7 +225,7 @@ public class RabbitPubSubService : IRabbitPubSub
 
             var message = Encoding.UTF8.GetString(body);
 
-            var @event = JsonSerializer.Deserialize<TEvent>(message);
+            @event = JsonSerializer.Deserialize<TEvent>(message);
 
             var parentContext = this.activityService?.Extract(@event);
 
@@ -230,9 +236,14 @@ public class RabbitPubSubService : IRabbitPubSub
 
             activity?.AddTag("messaging.system", "rabbitmq");
             activity?.AddTag("messaging.operation.type", "process");
+            activity?.AddTag("messaging.destination.name", exchangeName);
+            activity?.AddTag("messaging.destination.subscription.name", queueName);
             activity?.AddTag("event.type", typeof(TEvent).Name);
             activity?.AddTag("event.id", @event.EventId.ToString());
             activity?.AddTag("event.aggregate_id", @event.AggregateId.ToString());
+
+            if (@event is ITenant tenant && tenant.Tenant != Guid.Empty)
+                activity?.AddTag(TenantTelemetry.IdKey, tenant.Tenant.ToString());
 
             context.SetCurrentDomainEvent(@event);
 
@@ -252,15 +263,21 @@ public class RabbitPubSubService : IRabbitPubSub
             // (un proveedor que no responde) se reencola como cualquier otro fallo.
             var isBusinessError = ex is CodeDesignPlusException { IsBusinessError: true };
 
+            var delivery = new FailedDelivery(exchangeName, queueName, @event);
+
+            // La copropiedad va en el scope con el nombre de las trazas (tenant.id): sin ella y sin la cola, quien ve
+            // mensajes en el dead-letter no sabe de que cola ni de que copropiedad son (Kappali pendings/763).
+            using var tenantScope = this.logger.BeginScope(TenantTelemetry.GetLogScope(delivery.Tenant));
+
             if (isBusinessError)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                this.logger.LogWarning(ex, "Business error processing event: {TEvent} | {Message}. Sending to DLQ.", typeof(TEvent).Name, ex.Message);
+                this.logger.LogWarning(ex, "Business error processing event: {TEvent} | {Message}. Sending to DLQ. Subscription {Subscription} of topic {Topic}, event {EventId}.", typeof(TEvent).Name, ex.Message, delivery.Subscription, delivery.Topic, delivery.EventId);
             }
             else
             {
                 activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                this.logger.LogError(ex, "Infrastructure error processing event: {TEvent} | {Message}.", typeof(TEvent).Name, ex.Message);
+                this.logger.LogError(ex, "Infrastructure error processing event: {TEvent} | {Message}. Subscription {Subscription} of topic {Topic}, event {EventId}.", typeof(TEvent).Name, ex.Message, delivery.Subscription, delivery.Topic, delivery.EventId);
             }
 
             var retryCount = GetDeliveryCount(eventArguments.BasicProperties);
@@ -269,11 +286,14 @@ public class RabbitPubSubService : IRabbitPubSub
             if (isBusinessError || retryCount >= maxRetries)
             {
                 this.logger.LogError(
-                    "Event {TEvent} sent to DLQ. Reason: {Reason}. Delivery count: {RetryCount}/{MaxRetries}.",
+                    "Event {TEvent} sent to DLQ. Reason: {Reason}. Delivery count: {RetryCount}/{MaxRetries}. Subscription {Subscription} of topic {Topic}, event {EventId}.",
                     typeof(TEvent).Name,
                     isBusinessError ? "Business error (non-retryable)" : "Max retries exceeded",
                     retryCount,
-                    maxRetries
+                    maxRetries,
+                    delivery.Subscription,
+                    delivery.Topic,
+                    delivery.EventId
                 );
 
                 await channel.BasicNackAsync(deliveryTag: eventArguments.DeliveryTag, multiple: false, requeue: false, cancellationToken: cancellationToken);
@@ -281,10 +301,13 @@ public class RabbitPubSubService : IRabbitPubSub
             else
             {
                 this.logger.LogWarning(
-                    "Event {TEvent} will be requeued. Delivery count: {RetryCount}/{MaxRetries}.",
+                    "Event {TEvent} will be requeued. Delivery count: {RetryCount}/{MaxRetries}. Subscription {Subscription} of topic {Topic}, event {EventId}.",
                     typeof(TEvent).Name,
                     retryCount + 1,
-                    maxRetries
+                    maxRetries,
+                    delivery.Subscription,
+                    delivery.Topic,
+                    delivery.EventId
                 );
 
                 await channel.BasicNackAsync(deliveryTag: eventArguments.DeliveryTag, multiple: false, requeue: true, cancellationToken: cancellationToken);

@@ -1,4 +1,5 @@
 ﻿using CodeDesignPlus.Net.Exceptions;
+using CodeDesignPlus.Net.Observability.Abstractions;
 
 namespace CodeDesignPlus.Net.ServiceBus.Services;
 
@@ -430,8 +431,12 @@ public class ServiceBusPubSubService : IServiceBusPubSub
         where TEventHandler : IEventHandler<TEvent>
     {
         Activity activity = null;
+        TEvent @event = default;
 
         var cancellationToken = arguments.CancellationToken;
+
+        var topic = this.domainEventResolverService.GetKeyDomainEvent<TEvent>();
+        var subscription = this.subscriptionNameResolver.GetSubscriptionName(typeof(TEventHandler));
 
         try
         {
@@ -441,7 +446,7 @@ public class ServiceBusPubSubService : IServiceBusPubSub
 
             var context = scope.ServiceProvider.GetRequiredService<IEventContext>();
 
-            var @event = JsonSerializer.Deserialize<TEvent>(arguments.Message.Body.ToString());
+            @event = JsonSerializer.Deserialize<TEvent>(arguments.Message.Body.ToString());
 
             var parentContext = this.activityService?.Extract(@event);
 
@@ -452,9 +457,14 @@ public class ServiceBusPubSubService : IServiceBusPubSub
 
             activity?.AddTag("messaging.system", "servicebus");
             activity?.AddTag("messaging.operation.type", "process");
+            activity?.AddTag("messaging.destination.name", topic);
+            activity?.AddTag("messaging.destination.subscription.name", subscription);
             activity?.AddTag("event.type", typeof(TEvent).Name);
             activity?.AddTag("event.id", @event.EventId.ToString());
             activity?.AddTag("event.aggregate_id", @event.AggregateId.ToString());
+
+            if (@event is ITenant tenant && tenant.Tenant != Guid.Empty)
+                activity?.AddTag(TenantTelemetry.IdKey, tenant.Tenant.ToString());
 
             context.SetCurrentDomainEvent(@event);
 
@@ -470,7 +480,7 @@ public class ServiceBusPubSubService : IServiceBusPubSub
         }
         catch (Exception exception)
         {
-            await this.HandleFailureAsync<TEvent>(arguments, exception, activity, cancellationToken).ConfigureAwait(false);
+            await this.HandleFailureAsync<TEvent>(arguments, exception, activity, new FailedDelivery(topic, subscription, @event), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -485,10 +495,17 @@ public class ServiceBusPubSubService : IServiceBusPubSub
     /// <param name="arguments">The arguments of the received message.</param>
     /// <param name="exception">The exception raised while processing the message.</param>
     /// <param name="activity">The activity of the current consumption, if any.</param>
+    /// <param name="delivery">Where the message came from and the event it carried, to say in the logs which one failed.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
-    private async Task HandleFailureAsync<TEvent>(ProcessMessageEventArgs arguments, Exception exception, Activity activity, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Cada registro dice la suscripcion, el topico y el evento, y el scope le pone la copropiedad: sin eso, quien ve
+    /// mensajes en el dead-letter no sabe de que topico ni de que copropiedad son (Kappali pendings/763).
+    /// </remarks>
+    private async Task HandleFailureAsync<TEvent>(ProcessMessageEventArgs arguments, Exception exception, Activity activity, FailedDelivery delivery, CancellationToken cancellationToken)
     {
+        using var tenantScope = this.logger.BeginScope(TenantTelemetry.GetLogScope(delivery.Tenant));
+
         // Solo una regla de negocio rechaza igual en cada intento. Una CodeDesignPlusException de infraestructura
         // (un proveedor que no responde) sigue el camino del reintento con espera, como cualquier otro fallo.
         var isBusinessError = exception is CodeDesignPlusException { IsBusinessError: true };
@@ -496,9 +513,9 @@ public class ServiceBusPubSubService : IServiceBusPubSub
         activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
 
         if (isBusinessError)
-            this.logger.LogWarning(exception, "Business error processing event: {TEvent} | {Message}. Sending to DLQ.", typeof(TEvent).Name, exception.Message);
+            this.logger.LogWarning(exception, "Business error processing event: {TEvent} | {Message}. Sending to DLQ. Subscription {Subscription} of topic {Topic}, event {EventId}.", typeof(TEvent).Name, exception.Message, delivery.Subscription, delivery.Topic, delivery.EventId);
         else
-            this.logger.LogError(exception, "Infrastructure error processing event: {TEvent} | {Message}.", typeof(TEvent).Name, exception.Message);
+            this.logger.LogError(exception, "Infrastructure error processing event: {TEvent} | {Message}. Subscription {Subscription} of topic {Topic}, event {EventId}.", typeof(TEvent).Name, exception.Message, delivery.Subscription, delivery.Topic, delivery.EventId);
 
         var deliveryCount = arguments.Message.DeliveryCount;
         var maxRetries = this.serviceBusOptions.MaxRetry;
@@ -506,11 +523,14 @@ public class ServiceBusPubSubService : IServiceBusPubSub
         if (isBusinessError || deliveryCount >= maxRetries)
         {
             this.logger.LogError(
-                "Event {TEvent} sent to DLQ. Reason: {Reason}. Delivery count: {DeliveryCount}/{MaxRetries}.",
+                "Event {TEvent} sent to DLQ. Reason: {Reason}. Delivery count: {DeliveryCount}/{MaxRetries}. Subscription {Subscription} of topic {Topic}, event {EventId}.",
                 typeof(TEvent).Name,
                 isBusinessError ? "Business error (non-retryable)" : "Max retries exceeded",
                 deliveryCount,
-                maxRetries
+                maxRetries,
+                delivery.Subscription,
+                delivery.Topic,
+                delivery.EventId
             );
 
             await arguments.DeadLetterMessageAsync(
@@ -525,11 +545,14 @@ public class ServiceBusPubSubService : IServiceBusPubSub
         var delay = this.GetRetryDelay(deliveryCount);
 
         this.logger.LogWarning(
-            "Event {TEvent} will be retried in {Delay}. Delivery count: {DeliveryCount}/{MaxRetries}.",
+            "Event {TEvent} will be retried in {Delay}. Delivery count: {DeliveryCount}/{MaxRetries}. Subscription {Subscription} of topic {Topic}, event {EventId}.",
             typeof(TEvent).Name,
             delay,
             deliveryCount + 1,
-            maxRetries
+            maxRetries,
+            delivery.Subscription,
+            delivery.Topic,
+            delivery.EventId
         );
 
         // La espera transcurre aqui, con el bloqueo del mensaje retenido y renovandose solo. Reprogramar una

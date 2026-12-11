@@ -47,4 +47,38 @@ public static class TenantTelemetry
         if (!string.IsNullOrWhiteSpace(name))
             Baggage.SetBaggage(NameKey, name);
     }
+
+    /// <summary>
+    /// Builds the state of a logger scope that tags every log written inside it with the tenant, under the same
+    /// attribute names the spans use.
+    /// </summary>
+    /// <param name="fallbackId">The tenant to use when the Baggage does not carry one, for example the tenant of the
+    /// consumed event when the failure happened before the tenant was seeded. An empty value is ignored.</param>
+    /// <returns>The attributes of the scope; empty when no tenant is known.</returns>
+    /// <remarks>
+    /// Va como scope y no en la plantilla del mensaje: Serilog no admite un punto en el nombre de un marcador
+    /// (<c>{tenant.id}</c> quedaria como texto), y el scope si llega a OpenTelemetry con el nombre tal cual.
+    /// </remarks>
+    public static Dictionary<string, object> GetLogScope(Guid fallbackId)
+    {
+        var scope = new Dictionary<string, object>();
+
+        var id = Baggage.GetBaggage(IdKey);
+
+        if (string.IsNullOrEmpty(id) && fallbackId != Guid.Empty)
+            id = fallbackId.ToString();
+
+        if (string.IsNullOrEmpty(id))
+            return scope;
+
+        scope[IdKey] = id;
+
+        var name = Baggage.GetBaggage(NameKey);
+
+        // El nombre solo si es el del mismo tenant: si el Baggage no traia id, el nombre que hubiera seria de otro.
+        if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(Baggage.GetBaggage(IdKey)))
+            scope[NameKey] = name;
+
+        return scope;
+    }
 }
