@@ -88,6 +88,10 @@ public class FileTest
     [InlineData("photo.jpg", "image/jpeg")]
     [InlineData("minutes.pdf", "application/pdf")]
     [InlineData("grabacion-sesion-1-parte-1.mp3", "audio/mpeg")]
+    [InlineData("SETP991148985.xml", "application/xml")]
+    [InlineData("SETP991148985-attached.xml", "application/xml")]
+    [InlineData("feed.atom", "application/atom+xml")]
+    [InlineData("feed.rss", "application/rss+xml")]
     public void Mime_ExtensionListedExactly_ReturnsThatMimeType(string fullName, string expected)
     {
         // Arrange

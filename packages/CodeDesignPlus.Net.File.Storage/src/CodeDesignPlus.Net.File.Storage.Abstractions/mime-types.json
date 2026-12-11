@@ -270,7 +270,7 @@
   },
 
   {
-    "extension": ".atom, .xml",
+    "extension": ".atom",
     "name": "Atom Syndication Format",
     "mimeType": "application/atom+xml"
   },
@@ -2448,7 +2448,7 @@
   },
 
   {
-    "extension": ".mp4",
+    "extension": ".mp4s, .m4p",
     "name": "MPEG4",
     "mimeType": "application/mp4"
   },
@@ -3234,7 +3234,7 @@
   },
 
   {
-    "extension": ".rss, .xml",
+    "extension": ".rss",
     "name": "RSS – Really Simple Syndication",
     "mimeType": "application/rss+xml"
   },

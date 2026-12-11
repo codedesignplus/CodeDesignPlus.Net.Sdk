@@ -52,6 +52,11 @@ public class File
     /// gave it the first one of the catalog (<c>application/vnd.hzn-3d-crossword</c>) instead of binary data (Kappali
     /// pendings/526).
     /// </para>
+    /// <para>
+    /// The first entry wins, so the catalog lists each extension under a single MIME type, as Apache does: <c>.xml</c>
+    /// was also listed by Atom and RSS, and every electronic invoice was stored as <c>application/atom+xml</c> (Kappali
+    /// pendings/661).
+    /// </para>
     /// </remarks>
     public ApacheMime Mime
     {
