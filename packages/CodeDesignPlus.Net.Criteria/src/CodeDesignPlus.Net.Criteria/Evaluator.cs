@@ -193,6 +193,15 @@ internal static class Evaluator
                 return Expression.Constant(parseResult.Value, targetType);
             }
 
+            // A calendar date is written as it is, with no hour and no zone (2026-12-01). An instant, as above, still needs
+            // its complete form: a bare date there would be midnight UTC, which is not the start of the day anywhere else.
+            if (targetType == typeof(LocalDate))
+            {
+                var parseResult = LocalDatePattern.Iso.Parse(value);
+
+                return Expression.Constant(parseResult.Value, targetType);
+            }
+
             if (targetType == typeof(Guid))
             {
                 var guidValue = Guid.Parse(value);

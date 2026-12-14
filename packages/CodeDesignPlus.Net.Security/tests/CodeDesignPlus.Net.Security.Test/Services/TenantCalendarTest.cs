@@ -216,4 +216,38 @@ public class TenantCalendarTest
     {
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => this.calendar.GetTenantsDueAsync(Job, hour));
     }
+
+    /// <summary>
+    /// El día, el mes y el año de cada tenant van de su medianoche a la siguiente: a las 19:30 del 31 de diciembre en Tijuana
+    /// ya es 1 de enero en UTC, y ese instante sigue siendo del día, del mes y del año locales.
+    /// </summary>
+    [Fact]
+    public async Task Ranges_AreTheLocalDayMonthAndYearOfEachTenant()
+    {
+        var night = Instant.FromUtc(2027, 1, 1, 3, 30);
+
+        var day = await this.calendar.DayRangeAsync(Tijuana, new LocalDate(2026, 12, 31), new LocalDate(2026, 12, 31));
+        var month = await this.calendar.MonthRangeAsync(Tijuana, new YearMonth(2026, 12));
+        var year = await this.calendar.YearRangeAsync(Tijuana, 2026);
+        var bogota = await this.calendar.DayRangeAsync(Bogota, new LocalDate(2027, 1, 1), new LocalDate(2027, 1, 1));
+
+        Assert.Equal((Instant.FromUtc(2026, 12, 31, 8, 0), Instant.FromUtc(2027, 1, 1, 8, 0)), (day.Start, day.End));
+        Assert.Equal((true, true, true), (day.Contains(night), month.Contains(night), year.Contains(night)));
+        Assert.Equal((Instant.FromUtc(2027, 1, 1, 5, 0), false), (bogota.Start, bogota.Contains(night)));
+    }
+
+    /// <summary>
+    /// Un tenant sin zona no recibe un rango de UTC: falla como GetZoneAsync.
+    /// </summary>
+    [Fact]
+    public async Task Ranges_OfATenantWithoutZone_Fail()
+    {
+        var zoneless = Guid.NewGuid();
+        this.Add(zoneless, "México", "MX", "MEX", 484, "America/Mexico_City", "Sin nada", null);
+        typeof(Country).GetProperty(nameof(Country.Timezone))!.SetValue(this.snapshots[zoneless].Location.Country, null);
+
+        var exception = await Assert.ThrowsAsync<CodeDesignPlus.Net.Exceptions.CodeDesignPlusException>(() => this.calendar.MonthRangeAsync(zoneless, new YearMonth(2026, 12)));
+
+        Assert.Equal(CodeDesignPlus.Net.Security.Errors.TenantTimeZoneNotConfigured.Code, exception.Code);
+    }
 }
