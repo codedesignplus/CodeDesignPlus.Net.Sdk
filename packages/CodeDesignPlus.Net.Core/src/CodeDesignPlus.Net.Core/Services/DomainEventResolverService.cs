@@ -37,9 +37,10 @@ public class DomainEventResolverService : IDomainEventResolver
 
             if (attribute is not null)
             {
-                var key = $"{coreOptions.Business}.{coreOptions.AppName}.{attribute.Version}.{attribute.Entity}.{attribute.Event}".ToLower();
-
-                eventTypes.Add(key, type);
+                // The same key GetKeyDomainEvent gives: a twin of another service keeps the owner's name, so two twins of
+                // events that share aggregate and event name in different services (StateAggregate in ms-towers and
+                // ms-blocks) do not collide, and GetDomainEventType<T>() finds the twin.
+                eventTypes.Add(this.GetKeyDomainEvent(type), type);
             }
         }
     }

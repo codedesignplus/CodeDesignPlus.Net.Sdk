@@ -136,4 +136,28 @@ public class DomainEventResolverServiceTest
         Assert.NotNull(key);
         Assert.Equal(keyExpected, key);
     }
+
+    [Fact]
+    public void Constructor_TwinsOfTwoServicesWithTheSameAggregateAndEvent_RegistersBoth()
+    {
+        // Act
+        var service = new DomainEventResolverService(this.options);
+
+        // Assert
+        Assert.Equal(typeof(TowerStateCreatedTwinDomainEvent), service.GetDomainEventType("kappali.ms-towers.v1.stateaggregate.statecreateddomainevent"));
+        Assert.Equal(typeof(BlockStateCreatedTwinDomainEvent), service.GetDomainEventType("kappali.ms-blocks.v1.stateaggregate.statecreateddomainevent"));
+    }
+
+    [Fact]
+    public void GetDomainEventTypeGeneric_TwinOfAnotherService_FindsTheTwin()
+    {
+        // Arrange
+        var service = new DomainEventResolverService(this.options);
+
+        // Act
+        var type = service.GetDomainEventType<CategoryCreatedDomainEvent>();
+
+        // Assert
+        Assert.Equal(typeof(CategoryCreatedDomainEvent), type);
+    }
 }
