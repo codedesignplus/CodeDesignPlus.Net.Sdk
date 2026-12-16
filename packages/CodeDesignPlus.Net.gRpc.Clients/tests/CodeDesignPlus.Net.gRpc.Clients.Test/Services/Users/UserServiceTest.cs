@@ -132,4 +132,26 @@ public class UserServiceTest
         // Assert
         Assert.False(request.KeepAccount);
     }
+
+    [Fact]
+    public async Task FindOrCreateUser_FromAWorker_SendsTheTenantOfTheRequestWithoutToken()
+    {
+        // Arrange
+        var tenant = Guid.NewGuid().ToString();
+        Grpc.Core.Metadata? headers = null;
+        var userContextMock = new Mock<IUserContext>(MockBehavior.Strict);
+        var mockClient = new Mock<gRpc.Clients.Services.User.Users.UsersClient>();
+        mockClient
+            .Setup(m => m.FindOrCreateUserAsync(It.IsAny<FindOrCreateUserRequest>(), It.IsAny<Grpc.Core.Metadata>(), It.IsAny<DateTime?>(), CancellationToken.None))
+            .Callback<FindOrCreateUserRequest, Grpc.Core.Metadata, DateTime?, CancellationToken>((_, metadata, _, _) => headers = metadata)
+            .Returns(GrpcUtil.CreateAsyncUnaryCall(new FindOrCreateUserResponse { UserId = Guid.NewGuid().ToString(), Reused = true }));
+
+        var userService = new UserService(mockClient.Object, userContextMock.Object);
+
+        // Act
+        var response = await userService.FindOrCreateUser(new FindOrCreateUserRequest { Id = Guid.NewGuid().ToString(), Tenant = tenant }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal((true, tenant, null), (response.Reused, headers!.GetValue("x-tenant"), headers.Get("authorization")));
+    }
 }

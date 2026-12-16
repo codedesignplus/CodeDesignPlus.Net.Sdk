@@ -20,6 +20,11 @@ service Users {
 
   // Ultimo recurso del directorio de roles, cuando la cache compartida no tiene la instantanea.
   rpc GetUserRoles (GetUserRolesRequest) returns (GetUserRolesResponse);
+
+  // Busca la cuenta de una persona por su correo y, si no hay, la crea y la asocia al tenant, como al invitar a alguien
+  // desde una pantalla. Una cuenta que ya tenia ese correo se reutiliza sin asociarla: se asocia sola al darle su rol.
+  // Un rechazo de negocio no es un error de la llamada: viaja en la respuesta con su codigo y su mensaje.
+  rpc FindOrCreateUser (FindOrCreateUserRequest) returns (FindOrCreateUserResponse);
 }
 
 message AddGroupRequest {
@@ -77,4 +82,40 @@ message GetUserRolesResponse {
 message TenantRoles {
   string Tenant = 1;
   repeated string Roles = 2;
+}
+
+message FindOrCreateUserRequest {
+  // El identificador con que se crea el usuario si el correo no tiene cuenta. Generado por quien llama: el mismo en
+  // cada reintento.
+  string Id = 1;
+  string FirstName = 2;
+  string LastName = 3;
+  string DisplayName = 4;
+  string Email = 5;
+  string Phone = 6;
+  string DocumentNumber = 7;
+  DocumentType DocumentType = 8;
+  // El tenant al que se asocia la cuenta nueva. Va en el request porque quien llama suele ser un worker, sin contexto
+  // HTTP del que sacarlo.
+  string Tenant = 9;
+}
+
+message DocumentType {
+  string Id = 1;
+  string Value = 2;
+  string Code = 3;
+}
+
+message FindOrCreateUserResponse {
+  // La cuenta que quedo: la pedida si se creo, otra si se reutilizo. Vacio si se rechazo.
+  string UserId = 1;
+  string FirstName = 2;
+  string LastName = 3;
+  string Email = 4;
+  // Si el correo ya tenia cuenta y se uso esa.
+  bool Reused = 5;
+  // El codigo del error de ms-users si se rechazo; vacio si no.
+  string ErrorCode = 6;
+  // El mensaje del rechazo por idioma (en, es, fr, pt).
+  map<string, string> ErrorMessages = 7;
 }

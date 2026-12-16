@@ -52,4 +52,18 @@ public interface IUserGrpc
     /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>The roles of the user, or <c>null</c> when the user does not exist.</returns>
     Task<GetUserRolesResponse> GetUserRoles(GetUserRolesRequest request, CancellationToken cancellationToken);
+    /// <summary>
+    /// Finds the account of a person by email or, if there is none, creates it and joins it to the tenant of the request.
+    /// </summary>
+    /// <remarks>
+    /// An account that already had the email is reused without joining it to the tenant: it joins when it gets its role. A
+    /// business rejection is not a failed call: it comes in <see cref="FindOrCreateUserResponse.ErrorCode"/> and
+    /// <see cref="FindOrCreateUserResponse.ErrorMessages"/>, and retrying it gives the same answer. What can succeed on a
+    /// retry fails the call (<c>Unavailable</c> when the tenant directory does not know the tenant yet). The tenant header
+    /// is taken from the request, so it can be called from a worker without an HTTP context.
+    /// </remarks>
+    /// <param name="request">The person, the identifier for a new account and the tenant.</param>
+    /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>The account that remains, or the rejection.</returns>
+    Task<FindOrCreateUserResponse> FindOrCreateUser(FindOrCreateUserRequest request, CancellationToken cancellationToken);
 }

@@ -88,4 +88,29 @@ public class UserService(User.Users.UsersClient client, IUserContext userContext
             { "X-Tenant", userContext.Tenant.ToString() }
         }, cancellationToken: cancellationToken);
     }
+
+    /// <summary>
+    /// Finds the account of a person by email or, if there is none, creates it and joins it to the tenant of the request.
+    /// </summary>
+    /// <remarks>
+    /// Unlike the other calls, it does not read <see cref="IUserContext"/>: it is called from bus consumers and jobs, where
+    /// there is no HTTP context and the token would go out empty. <c>X-Tenant</c> is taken from the request, and the server
+    /// method does not ask for <c>Authorization</c>.
+    /// </remarks>
+    /// <param name="request">The person, the identifier for a new account and the tenant.</param>
+    /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>The account that remains, or the rejection.</returns>
+    public async Task<FindOrCreateUserResponse> FindOrCreateUser(FindOrCreateUserRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var headers = new Grpc.Core.Metadata();
+
+        if (!string.IsNullOrWhiteSpace(request.Tenant))
+        {
+            headers.Add("X-Tenant", request.Tenant);
+        }
+
+        return await client.FindOrCreateUserAsync(request, headers, cancellationToken: cancellationToken);
+    }
 }
