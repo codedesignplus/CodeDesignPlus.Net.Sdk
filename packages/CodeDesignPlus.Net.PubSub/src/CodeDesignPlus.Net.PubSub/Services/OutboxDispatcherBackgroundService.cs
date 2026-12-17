@@ -122,7 +122,7 @@ internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IO
 
         foreach (var failure in failures)
         {
-            await this.MarkFailedAsync(failure.Message, failure.Exception, stoppingToken).ConfigureAwait(false);
+            await this.MarkFailedAsync(failure.Message, failure.Exception, failure.Permanent, stoppingToken).ConfigureAwait(false);
         }
 
         logger.LogDebug("Outbox dispatcher {Owner} sent {Sent} message(s); {Failed} failed.", this.owner, sent.Count, failures.Count);
@@ -182,15 +182,19 @@ internal sealed class OutboxDispatcherBackgroundService(IOutboxSignal signal, IO
     }
 
     /// <summary>
-    /// Anota un envío fallido: lo programa para más tarde con espera creciente o, si agotó los intentos, lo deja como
-    /// fallido y lo registra con el mensaje fijo de la alerta.
+    /// Anota un envío fallido: lo programa para más tarde con espera creciente o, si agotó los intentos o el fallo es
+    /// permanente, lo deja como fallido y lo registra con el mensaje fijo de la alerta.
     /// </summary>
-    private async Task MarkFailedAsync(OutboxMessage message, Exception exception, CancellationToken stoppingToken)
+    /// <remarks>
+    /// Un fallo permanente (un cuerpo que no cabe en el bus) daría lo mismo en cada intento: reintentarlo solo retrasaba
+    /// horas la alerta (Kappali pendings/748).
+    /// </remarks>
+    private async Task MarkFailedAsync(OutboxMessage message, Exception exception, bool permanent, CancellationToken stoppingToken)
     {
         var outbox = options.Value.Outbox;
         var attempts = message.Attempts + 1;
 
-        if (attempts >= outbox.MaxAttempts)
+        if (permanent || attempts >= outbox.MaxAttempts)
         {
             await store.MarkFailedAsync(message.Id, exception.Message, null, stoppingToken).ConfigureAwait(false);
 

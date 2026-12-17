@@ -101,8 +101,10 @@ builder.Services.AddServiceBus<Program>(builder.Configuration);
 hasta `BatchSize` mensajes de una vez con un plazo (`LeaseSeconds`), envía los del mismo topic en un lote de Service Bus
 (partido si no cabe en el tamaño máximo), con el mismo `MessageId` y cuerpo de cada uno, y borra lo enviado. Si un
 mensaje falla, reintenta con espera creciente; al agotar `MaxAttempts` lo deja en `Failed` y registra a nivel Error un
-mensaje que empieza por `Outbox message exhausted`. Lo fallido no se borra nunca: para reenviarlo se pasa a `Pending`
-con `Attempts` en `0`.
+mensaje que empieza por `Outbox message exhausted`. Un fallo permanente —un evento que pasa de los 262.144 bytes que
+admite Service Bus o que no cabe solo en un lote— no se reintenta: va a `Failed` al primer intento, con el mismo
+registro. Lo fallido no se borra nunca: para reenviarlo se pasa a `Pending` con `Attempts` en `0` (un evento que no
+cabe volverá a fallar: hay que achicarlo en el micro que lo publica).
 
 El reclamo busca los identificadores con el índice `Status_NextAttemptAt_CreatedAt`, los reclama con un `updateMany`
 que repite el filtro y pone un token propio, y lee los que quedaron con ese token: dos réplicas no se llevan el mismo

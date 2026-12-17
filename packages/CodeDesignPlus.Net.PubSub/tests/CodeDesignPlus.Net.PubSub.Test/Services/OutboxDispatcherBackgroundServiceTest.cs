@@ -218,6 +218,40 @@ public class OutboxDispatcherBackgroundServiceTest
     }
 
     [Fact]
+    public async Task DispatchPendingAsync_PermanentFailure_LeavesItFailedAtTheFirstAttempt()
+    {
+        // Arrange
+        var message = NewMessage();
+        var transport = new BatchSendTransport(batch => Task.FromResult<IReadOnlyList<OutboxSendFailure>>([.. batch.Select(x => new OutboxSendFailure(x, new InvalidOperationException("Too large.")) { Permanent = true })]));
+
+        await this.store.AddAsync([message], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(this.store.Entries);
+
+        Assert.Equal(("Failed", 1, "Too large."), (entry.Status, entry.Attempts, entry.LastError));
+    }
+
+    [Fact]
+    public async Task DispatchPendingAsync_PermanentFailure_LogsTheStableAlertMessage()
+    {
+        // Arrange
+        var message = NewMessage();
+        var transport = new BatchSendTransport(batch => Task.FromResult<IReadOnlyList<OutboxSendFailure>>([.. batch.Select(x => new OutboxSendFailure(x, new InvalidOperationException("Too large.")) { Permanent = true })]));
+
+        await this.store.AddAsync([message], CancellationToken.None);
+
+        // Act
+        await this.Create(transport).DispatchPendingAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Contains((LogLevel.Error, $"Outbox message exhausted: {message.EventName} {message.Id} of aggregate {message.AggregateId} to {message.Topic} failed 1 attempts and will not be retried."), this.logger.Entries);
+    }
+
+    [Fact]
     public async Task DispatchPendingAsync_FailedMessage_IsNotSentAgain()
     {
         // Arrange

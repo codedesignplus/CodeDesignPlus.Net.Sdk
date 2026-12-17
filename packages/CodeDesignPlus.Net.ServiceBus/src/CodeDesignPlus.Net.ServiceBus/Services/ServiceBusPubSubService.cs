@@ -119,7 +119,8 @@ public class ServiceBusPubSubService : IServiceBusPubSub
     /// </summary>
     /// <remarks>
     /// Un lote que no cabe en el tamaño que admite Service Bus se parte en varios. Si un envío falla, fallan los mensajes de
-    /// ese lote y los demás siguen; un mensaje que no cabe ni solo en un lote falla por su cuenta. Cada mensaje conserva su
+    /// ese lote y los demás siguen; un mensaje que no cabe ni solo en un lote falla por su cuenta. Ese fallo, y el de un cuerpo que pasa
+    /// de <see cref="MaxMessageSizeBytes"/>, va marcado como permanente: reintentarlo no lo haría caber. Cada mensaje conserva su
     /// span de publicación, colgado de la traza con la que se encoló.
     /// </remarks>
     /// <param name="messages">Los mensajes de la bandeja.</param>
@@ -149,12 +150,13 @@ public class ServiceBusPubSubService : IServiceBusPubSub
         var inBatch = new List<(OutboxMessage Message, Activity Activity)>();
         ServiceBusMessageBatch batch = null;
 
-        void Fail(OutboxMessage message, Activity activity, Exception exception)
+        // Permanente es lo que daría igual en cada intento: el cuerpo no cabe en Service Bus (Kappali pendings/748).
+        void Fail(OutboxMessage message, Activity activity, Exception exception, bool permanent = false)
         {
             activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
             activity?.Stop();
 
-            failures.Add(new OutboxSendFailure(message, exception));
+            failures.Add(new OutboxSendFailure(message, exception) { Permanent = permanent });
             resolved.Add(message.Id);
         }
 
@@ -202,7 +204,7 @@ public class ServiceBusPubSubService : IServiceBusPubSub
 
                 if (body.Length > MaxMessageSizeBytes)
                 {
-                    Fail(message, activity, TooLarge(message.EventName, body.Length));
+                    Fail(message, activity, TooLarge(message.EventName, body.Length), permanent: true);
 
                     continue;
                 }
@@ -220,7 +222,7 @@ public class ServiceBusPubSubService : IServiceBusPubSub
 
                     if (!batch.TryAddMessage(serviceBusMessage))
                     {
-                        Fail(message, activity, DoesNotFit(message.EventName, body.Length));
+                        Fail(message, activity, DoesNotFit(message.EventName, body.Length), permanent: true);
 
                         continue;
                     }
@@ -228,7 +230,7 @@ public class ServiceBusPubSubService : IServiceBusPubSub
                 else if (batch.Count == 0)
                 {
                     // Ni solo cabe: el cuerpo más las propiedades pasan del máximo del lote.
-                    Fail(message, activity, DoesNotFit(message.EventName, body.Length));
+                    Fail(message, activity, DoesNotFit(message.EventName, body.Length), permanent: true);
 
                     continue;
                 }

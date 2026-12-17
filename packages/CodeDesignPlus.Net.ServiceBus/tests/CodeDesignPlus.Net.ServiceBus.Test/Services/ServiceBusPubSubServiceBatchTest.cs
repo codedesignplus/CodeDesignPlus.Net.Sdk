@@ -126,6 +126,63 @@ public class ServiceBusPubSubServiceBatchTest
     }
 
     [Fact]
+    public async Task SendBatchAsync_BodyTooLarge_IsPermanent()
+    {
+        // Arrange
+        var large = NewMessage(new string('x', ServiceBusPubSubService.MaxMessageSizeBytes + 1));
+
+        // Act
+        var failures = await this.BuildService().SendBatchAsync([large], CancellationToken.None);
+
+        // Assert
+        Assert.True(Assert.Single(failures).Permanent);
+    }
+
+    [Fact]
+    public async Task SendBatchAsync_DoesNotFitAloneInABatch_IsPermanent()
+    {
+        // Arrange
+        var huge = NewMessage("{}", "Huge");
+
+        // Act
+        var failures = await this.BuildService().SendBatchAsync([huge], CancellationToken.None);
+
+        // Assert
+        Assert.True(Assert.Single(failures).Permanent);
+    }
+
+    [Fact]
+    public async Task SendBatchAsync_DoesNotFitInANewBatchAfterAFullOne_IsPermanent()
+    {
+        // Arrange
+        this.batchCapacity = 1;
+
+        var messages = NewMessages(1);
+        var huge = NewMessage("{}", "Huge");
+
+        // Act
+        var failures = await this.BuildService().SendBatchAsync([messages[0], huge], CancellationToken.None);
+
+        // Assert
+        Assert.Equal((huge.Id, true), (Assert.Single(failures).Message.Id, failures[0].Permanent));
+    }
+
+    [Fact]
+    public async Task SendBatchAsync_SendFails_IsNotPermanent()
+    {
+        // Arrange
+        this.failSendNumber = _ => new InvalidOperationException("Service Bus is down.");
+
+        var messages = NewMessages(2);
+
+        // Act
+        var failures = await this.BuildService().SendBatchAsync(messages, CancellationToken.None);
+
+        // Assert
+        Assert.All(failures, x => Assert.False(x.Permanent));
+    }
+
+    [Fact]
     public async Task SendBatchAsync_TopicCannotBeCreated_EveryMessageFails()
     {
         // Arrange
