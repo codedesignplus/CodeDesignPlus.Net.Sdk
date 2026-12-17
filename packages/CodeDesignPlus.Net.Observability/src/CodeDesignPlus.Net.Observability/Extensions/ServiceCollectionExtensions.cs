@@ -208,7 +208,10 @@ public static class ServiceCollectionExtensions
     {
         if (enable)
         {
-            tracing.AddSource("CodeDesignPlus.Net.Mongo.Diagnostics");
+            // Las consultas a MongoDB las traza el propio driver (3.x) con esta fuente; cada micro las enciende en su
+            // cliente con Mongo:Diagnostic:Enable (CodeDesignPlus.Net.Mongo). Las de los sondeos de fondo las descarta
+            // TelemetryNoiseFilterProcessor (Kappali pendings/748).
+            tracing.AddSource(TelemetryNoiseFilterProcessor.MongoSourceName);
             tracing.AddSource("CodeDesignPlus.Net.PubSub");
         }
     }

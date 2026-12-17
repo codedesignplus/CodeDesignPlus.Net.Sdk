@@ -56,6 +56,10 @@ public static class ServiceCollectionExtensions
                 EnabledSslProtocols = mongoOptions.SslProtocols
             };
 
+            // El driver traza por su cuenta (fuente MongoDB.Driver); Mongo:Diagnostic decide si lo hace y si el span lleva
+            // el comando (Kappali pendings/748).
+            clientSettings.TracingOptions = (mongoOptions.Diagnostic ?? new MongoDiagnosticOptions()).ToTracingOptions();
+
             var mongoClient = new MongoClient(clientSettings);
 
             return mongoClient;

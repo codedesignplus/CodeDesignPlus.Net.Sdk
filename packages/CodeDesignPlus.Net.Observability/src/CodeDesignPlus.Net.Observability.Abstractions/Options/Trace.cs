@@ -18,6 +18,10 @@ public class Trace
     /// <summary>
     /// Gets or sets a value indicating whether CodeDesignPlus SDK instrumentation is enabled for tracing.
     /// </summary>
+    /// <remarks>
+    /// Includes the spans of the MongoDB driver (source <c>MongoDB.Driver</c>), which each client emits only when
+    /// <c>Mongo:Diagnostic:Enable</c> is <see langword="true"/>.
+    /// </remarks>
     public bool CodeDesignPlusSdk { get; set; }
 
     /// <summary>

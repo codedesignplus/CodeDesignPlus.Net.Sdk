@@ -101,6 +101,7 @@ MongoDB repository abstractions.
 - `Database` (string, required)
 - `SslProtocols` (`SslProtocols`, default `Tls12|Tls13`)
 - `RegisterAutomaticRepositories` (bool, default `true`)
+- `Diagnostic` (`MongoDiagnosticOptions`: `Enable` (default `false`) turns on the driver's own tracing (source `MongoDB.Driver`, set on `MongoClientSettings.TracingOptions`); `EnableCommandText` (default `false`) adds `db.query.text` up to `CommandTextMaxLength` (1024) chars — it carries filter values, so personal data)
 
 **Interfaces / abstractions**
 - `IRepositoryBase` / `IRepositoryBase<TEntity, TKey>`
@@ -152,7 +153,7 @@ Publisher/subscriber contract with a transactional-style outbox: `IPubSub` write
 
 **Options** — `PubSubOptions`, section `"PubSub"`
 - `PublishTimeoutSeconds` (uint, 1–300, default `30`) — own deadline to enqueue (or to send without outbox); the caller's token is NOT used, so a client that disconnects after saving does not lose the event.
-- `Outbox` (`OutboxOptions`) — `Enable` (default `true`), `PollingIntervalSeconds` (5), `LeaseSeconds` (120), `MaxAttempts` (20), `InitialRetryDelaySeconds` (5, doubles per failure), `MaxRetryDelaySeconds` (600), `SentRetentionDays` (7, TTL on `SentAt`). Needs an `IOutboxStore` (registered by `AddMongo`) and an `IOutboxTransport` (registered by `AddServiceBus`); without either, events are published directly. Exhausted messages stay with `Status: "Failed"` and log `Outbox message exhausted: …` at Error level. The in-memory `UseQueue`/`IEventQueue` was removed.
+- `Outbox` (`OutboxOptions`) — `Enable` (default `true`), `PollingIntervalSeconds` (5), `LeaseSeconds` (120), `MaxAttempts` (20), `InitialRetryDelaySeconds` (5, doubles per failure), `MaxRetryDelaySeconds` (600), `SentRetentionDays` (7, TTL on `SentAt`). Needs an `IOutboxStore` (registered by `AddMongo`) and an `IOutboxTransport` (registered by `AddServiceBus`); without either, events are published directly. Exhausted messages stay with `Status: "Failed"` and log `Outbox message exhausted: …` at Error level. A failure the transport marks `OutboxSendFailure.Permanent` (Service Bus: body over 262,144 bytes or not fitting alone in a batch) goes to `Failed` at the first attempt with the same log. The in-memory `UseQueue`/`IEventQueue` was removed.
 - `EnableDiagnostic` (bool, default `false`)
 - `RegisterAutomaticHandlers` (bool, default `true`) — auto-register every `IEventHandler<T>` in loaded assemblies.
 
@@ -317,7 +318,7 @@ OpenTelemetry metrics + traces.
 - `Enable` (bool)
 - `ServerOtel` (Uri) — OTLP endpoint.
 - `Metrics` (`Metrics`: `Enable`, `AspNetCore`, `HttpClient`, `Runtime`, `Process`).
-- `Trace` (`Trace`: `Enable`, `AspNetCore`, `HttpClient`, `Mongo`, `Redis`, `Kafka`, `RabbitMQ`, `EntityFramework`).
+- `Trace` (`Trace`: `Enable`, `AspNetCore`, `CodeDesignPlusSdk`, `Redis`, `Kafka`, `SqlClient`, `GrpcClient`). `CodeDesignPlusSdk` listens to `CodeDesignPlus.Net.PubSub` and `MongoDB.Driver`. `TelemetryNoiseFilterProcessor` drops orphan Redis commands, Mongo spans whose in-process ancestors are only Mongo spans ending without a parent (outbox polling, background services, health checks) and OTLP export calls.
 
 **Register:** `services.AddObservability(configuration)`.
 

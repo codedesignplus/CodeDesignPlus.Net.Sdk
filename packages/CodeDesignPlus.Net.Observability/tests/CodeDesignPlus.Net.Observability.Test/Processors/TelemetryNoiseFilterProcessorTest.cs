@@ -11,6 +11,7 @@ public class TelemetryNoiseFilterProcessorTest : IDisposable
 
     private readonly ActivitySource appSource = new(AppSourceName);
     private readonly ActivitySource redisSource = new(TelemetryNoiseFilterProcessor.RedisSourceName);
+    private readonly ActivitySource mongoSource = new(TelemetryNoiseFilterProcessor.MongoSourceName);
     private readonly ActivityListener listener;
 
     public TelemetryNoiseFilterProcessorTest()
@@ -19,7 +20,7 @@ public class TelemetryNoiseFilterProcessorTest : IDisposable
         // Recorded, y las aserciones pasarian en falso.
         this.listener = new ActivityListener
         {
-            ShouldListenTo = candidate => candidate.Name is AppSourceName or TelemetryNoiseFilterProcessor.RedisSourceName,
+            ShouldListenTo = candidate => candidate.Name is AppSourceName or TelemetryNoiseFilterProcessor.RedisSourceName or TelemetryNoiseFilterProcessor.MongoSourceName,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
         };
 
@@ -31,6 +32,7 @@ public class TelemetryNoiseFilterProcessorTest : IDisposable
         this.listener.Dispose();
         this.appSource.Dispose();
         this.redisSource.Dispose();
+        this.mongoSource.Dispose();
 
         GC.SuppressFinalize(this);
     }
@@ -55,6 +57,52 @@ public class TelemetryNoiseFilterProcessorTest : IDisposable
 
         // Es la latencia de Redis en el camino de un usuario: la que la regla 13 obliga a conservar.
         Assert.True(command.Recorded);
+    }
+
+    [Fact]
+    public void OnEnd_WhenMongoOperationHasNoParent_DropsIt()
+    {
+        using var operation = this.mongoSource.StartActivity("find db-ms-units.outbox", ActivityKind.Client, parentContext: default)!;
+
+        new TelemetryNoiseFilterProcessor().OnEnd(operation);
+
+        Assert.False(operation.Recorded);
+    }
+
+    [Fact]
+    public void OnEnd_WhenMongoCommandHangsFromAnOrphanOperation_DropsIt()
+    {
+        using var operation = this.mongoSource.StartActivity("find db-ms-units.outbox", ActivityKind.Client, parentContext: default)!;
+        using var command = this.mongoSource.StartActivity("find", ActivityKind.Client)!;
+
+        new TelemetryNoiseFilterProcessor().OnEnd(command);
+
+        // El comando cuelga de la operacion, pero la operacion es el sondeo de la bandeja: no cuelga de nadie.
+        Assert.False(command.Recorded);
+    }
+
+    [Fact]
+    public void OnEnd_WhenMongoCommandHangsFromARequest_KeepsIt()
+    {
+        using var request = this.appSource.StartActivity("GET /api/Units", ActivityKind.Server)!;
+        using var operation = this.mongoSource.StartActivity("find db-ms-units.UnitAggregate", ActivityKind.Client)!;
+        using var command = this.mongoSource.StartActivity("find", ActivityKind.Client)!;
+
+        new TelemetryNoiseFilterProcessor().OnEnd(command);
+
+        Assert.True(command.Recorded);
+    }
+
+    [Fact]
+    public void OnEnd_WhenMongoOperationHasARemoteParent_KeepsIt()
+    {
+        var remote = new ActivityContext(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom(), ActivityTraceFlags.Recorded, isRemote: true);
+
+        using var operation = this.mongoSource.StartActivity("insert db-ms-units.UnitAggregate", ActivityKind.Client, remote)!;
+
+        new TelemetryNoiseFilterProcessor().OnEnd(operation);
+
+        Assert.True(operation.Recorded);
     }
 
     [Fact]

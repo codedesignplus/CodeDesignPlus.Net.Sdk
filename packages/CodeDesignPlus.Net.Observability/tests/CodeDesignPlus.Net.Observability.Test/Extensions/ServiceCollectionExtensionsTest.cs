@@ -2,6 +2,16 @@
 using Microsoft.Extensions.Hosting;
 using CodeDesignPlus.Net.xUnit.Extensions;
 using CodeDesignPlus.Net.Observability.Extensions;
+using CodeDesignPlus.Net.Observability.Processors;
+using Activity = System.Diagnostics.Activity;
+using ActivityContext = System.Diagnostics.ActivityContext;
+using ActivityKind = System.Diagnostics.ActivityKind;
+using ActivitySource = System.Diagnostics.ActivitySource;
+using ActivitySpanId = System.Diagnostics.ActivitySpanId;
+using ActivityTraceFlags = System.Diagnostics.ActivityTraceFlags;
+using ActivityTraceId = System.Diagnostics.ActivityTraceId;
+using OpenTelemetry;
+using OpenTelemetry.Trace;
 
 namespace CodeDesignPlus.Net.Observability.Test.Extensions;
 
@@ -196,5 +206,52 @@ public class ServiceCollectionExtensionsTest
         // 55: cada AddProcessor registra un servicio, y la traza lleva dos (el filtro de ruido y el
         // del tenant).
         Assert.Equal(62, serviceCollection.Count);
+    }
+
+    [Fact]
+    public void AddObservability_CodeDesignPlusSdkTrace_ExportsTheMongoDriverSpans()
+    {
+        // Arrange
+        var exported = new List<string>();
+        var configuration = ConfigurationUtil.GetConfiguration(new
+        {
+            Core = Test.Helpers.ConfigurationUtil.CoreOptions,
+            Observability = Test.Helpers.ConfigurationUtil.ObservabilityOptions
+        });
+        var environmentMock = new Mock<IHostEnvironment>();
+
+        environmentMock.SetupGet(x => x.EnvironmentName).Returns(Environments.Production);
+
+        var serviceCollection = new ServiceCollection();
+
+        serviceCollection.AddObservability(configuration, environmentMock.Object, traceBuilder: x => x.AddProcessor(new SimpleActivityExportProcessor(new CollectingExporter(exported))));
+
+        using var serviceProvider = serviceCollection.BuildServiceProvider();
+        using var driver = new ActivitySource(TelemetryNoiseFilterProcessor.MongoSourceName);
+
+        _ = serviceProvider.GetRequiredService<TracerProvider>();
+
+        // La operacion cuelga de una traza que llego de fuera: es trabajo, no sondeo.
+        var remote = new ActivityContext(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom(), ActivityTraceFlags.Recorded, isRemote: true);
+
+        // Act
+        driver.StartActivity("find db-ms-units.UnitAggregate", ActivityKind.Client, remote)?.Dispose();
+
+        // Assert
+        Assert.Contains("find db-ms-units.UnitAggregate", exported);
+    }
+
+    /// <summary>
+    /// Exportador que solo anota el nombre de cada span recibido.
+    /// </summary>
+    private sealed class CollectingExporter(List<string> exported) : BaseExporter<Activity>
+    {
+        public override ExportResult Export(in Batch<Activity> batch)
+        {
+            foreach (var activity in batch)
+                exported.Add(activity.DisplayName);
+
+            return ExportResult.Success;
+        }
     }
 }

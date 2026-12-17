@@ -73,6 +73,11 @@ public class MongoOptions : IValidatableObject
     public MongoEngine Engine { get; set; } = MongoEngine.MongoDb;
 
     /// <summary>
+    /// Gets or sets whether the driver traces the operations of the client (<c>Mongo:Diagnostic</c>). Off by default.
+    /// </summary>
+    public MongoDiagnosticOptions Diagnostic { get; set; } = new();
+
+    /// <summary>
     /// Validates the properties of the MongoOptions.
     /// </summary>
     /// <param name="validationContext">The context information about the validation operation.</param>
@@ -107,6 +112,11 @@ public class MongoOptions : IValidatableObject
             new ValidationContext(this, null, null) { MemberName = nameof(this.ConcurrencyRetryDelayMilliseconds) },
             results
         );
+
+        if (this.Diagnostic is not null)
+        {
+            Validator.TryValidateObject(this.Diagnostic, new ValidationContext(this.Diagnostic, null, null), results, validateAllProperties: true);
+        }
 
         if (!Enum.IsDefined(this.Engine))
         {
