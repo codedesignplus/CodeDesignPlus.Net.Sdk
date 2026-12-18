@@ -44,39 +44,15 @@ public class ServiceCollectionExtensionsTest
     }
 
     [Fact]
-    public void AddServiceBus_SkipTopicsWithoutSubscribers_RegistersTheIndex()
+    public void AddServiceBus_Enable_DoesNotRegisterAnySubscriberIndex()
     {
+        // Todo evento se publica, tenga o no suscriptores su topic (Kappali pendings/801): no hay nada que pregunte cuales
+        // los tienen.
         var services = new ServiceCollection();
 
         services.AddServiceBus<Startup>(ConfigurationUtil.GetConfiguration());
 
-        Assert.Contains(services, x => x.ServiceType == typeof(ITopicSubscriberIndex));
-        Assert.Contains(services, x => x.ImplementationType == typeof(TopicSubscriberIndexBackgroundService));
-    }
-
-    [Fact]
-    public void AddServiceBus_DoNotSkipTopicsWithoutSubscribers_PublishesEverything()
-    {
-        var options = new ServiceBusOptions
-        {
-            Enable = true,
-            FullyQualifiedNamespace = "test.servicebus.windows.net",
-            RegisterHealthCheck = false,
-            SkipTopicsWithoutSubscribers = false
-        };
-
-        var configuration = ConfigurationUtil.GetConfiguration(new
-        {
-            Core = ConfigurationUtil.CoreOptions,
-            ServiceBus = options
-        });
-
-        var services = new ServiceCollection();
-
-        services.AddServiceBus<Startup>(configuration);
-
-        Assert.DoesNotContain(services, x => x.ServiceType == typeof(ITopicSubscriberIndex));
-        Assert.DoesNotContain(services, x => x.ImplementationType == typeof(TopicSubscriberIndexBackgroundService));
+        Assert.DoesNotContain(services, x => (x.ServiceType.Name + x.ImplementationType?.Name).Contains("SubscriberIndex", StringComparison.Ordinal));
     }
 
     [Fact]

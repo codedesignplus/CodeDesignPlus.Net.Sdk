@@ -50,7 +50,6 @@ medidor `CodeDesignPlus.Net.PubSub`, que `CodeDesignPlus.Net.Observability` ya e
 | `codedesignplus.outbox.pending` | gauge | `{event}` | Mensajes en `Pending`: esperan su primer envío o un reintento, reclamados o no |
 | `codedesignplus.outbox.oldest_pending_age` | gauge | `s` | Segundos desde que se encoló (`CreatedAt`) el pendiente más viejo; `0` si no hay |
 | `codedesignplus.outbox.failed` | gauge | `{event}` | Mensajes en `Failed`: agotaron `MaxAttempts` y ya no se reintentan |
-| `codedesignplus.pubsub.events.skipped` | counter | `{event}` | Eventos que no se publicaron porque su topic no tiene suscripciones; atributo `messaging.destination.name` |
 
 - Las métricas de la bandeja no llevan atributos propios: el micro lo identifica el recurso, `service.name`, que
   `CodeDesignPlus.Net.Observability` arma como `{AppName}-{TypeEntryPoint}` (por ejemplo `ms-commonareas-rest` y
