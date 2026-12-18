@@ -105,6 +105,14 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
     public int MessageTimeToLiveHours { get; set; } = 48;
 
     /// <summary>
+    /// Gets or sets the diagnostic that forwards the events of the Azure SDK to the logger.
+    /// </summary>
+    /// <remarks>
+    /// Apagado por defecto. Se enciende con <c>ServiceBus:Diagnostic:AzureSdkEventLevel</c> solo para diagnósticos acotados.
+    /// </remarks>
+    public AzureSdkDiagnosticOptions Diagnostic { get; set; } = new();
+
+    /// <summary>
     /// Determines whether the specified object is valid.
     /// </summary>
     /// <param name="validationContext">The context that contains the object to validate.</param>
@@ -129,6 +137,8 @@ public class ServiceBusOptions : PubSubOptions, IValidatableObject
         Validator.TryValidateProperty(this.LockDurationSeconds, new ValidationContext(this, null, null) { MemberName = nameof(this.LockDurationSeconds) }, results);
         Validator.TryValidateProperty(this.MaxAutoLockRenewalMinutes, new ValidationContext(this, null, null) { MemberName = nameof(this.MaxAutoLockRenewalMinutes) }, results);
         Validator.TryValidateProperty(this.MessageTimeToLiveHours, new ValidationContext(this, null, null) { MemberName = nameof(this.MessageTimeToLiveHours) }, results);
+
+        this.Diagnostic?.Validate(results);
 
         if (this.RetryIntervalMs > this.MaxRetryIntervalMs)
             results.Add(new ValidationResult(

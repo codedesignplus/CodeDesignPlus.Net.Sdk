@@ -51,6 +51,16 @@ public static class ServiceCollectionExtensions
         // Lo que guarda la bandeja de salida se envía tal cual por aquí (pendings/245).
         services.TryAddSingleton<IOutboxTransport>(x => x.GetRequiredService<ServiceBusPubSubService>());
 
+        if (options.Diagnostic is { IsEnabled: true })
+        {
+            // Primero de todos los servicios en segundo plano: los consumidores abren sus enlaces al arrancar, y un
+            // oyente que empezara despues se perderia justo esos pasos (Kappali pendings/801).
+            if (!services.Any(x => x.ServiceType == typeof(IHostedService) && x.ImplementationType == typeof(AzureSdkEventLogService)))
+            {
+                services.Insert(0, ServiceDescriptor.Singleton<IHostedService, AzureSdkEventLogService>());
+            }
+        }
+
         if (options.RegisterHealthCheck)
         {
             // No se comprueba el namespace por separado. Los chequeos de entidad del paquete de health checks
