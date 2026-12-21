@@ -197,6 +197,47 @@ public class PaymentServiceTest
         await Assert.ThrowsAsync<ArgumentException>(() => paymentService.RequestDisbursementAsync(new RequestDisbursementRequest(), CancellationToken.None));
     }
 
+    /// <summary>
+    /// A worker quotes a payout without a token: the header is the tenant written in the request, and a payout the gateway
+    /// cannot pay comes back as a rejection, not as a failed call.
+    /// </summary>
+    [Fact]
+    public async Task QuotePayoutAsync_FromWorker_SendsTenantOfTheRequestWithoutAuthorization()
+    {
+        // Arrange
+        var tenant = Guid.NewGuid().ToString();
+        var userContext = CreateUserContext(null, Guid.Empty);
+
+        Grpc.Core.Metadata? headers = null;
+
+        var mockClient = new Mock<PaymentProto.PaymentClient>();
+        mockClient
+            .Setup(m => m.QuotePayoutAsync(It.IsAny<QuotePayoutRequest>(), It.IsAny<Grpc.Core.Metadata>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .Callback<QuotePayoutRequest, Grpc.Core.Metadata, DateTime?, CancellationToken>((_, h, _, _) => headers = h)
+            .Returns(GrpcUtil.CreateAsyncUnaryCall(new QuotePayoutResponse { Rejection = PayoutRejection.InsufficientGatewayBalance, ErrorCode = "402" }));
+
+        var paymentService = new PaymentService(mockClient.Object, userContext.Object);
+
+        // Act
+        var response = await paymentService.QuotePayoutAsync(new QuotePayoutRequest { Tenant = tenant, Amount = new Amount { Currency = "COP", Value = 1_000_000_00 } }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal((PayoutRejection.InsufficientGatewayBalance, null, tenant), (response.Rejection, headers!.Get("authorization")?.Value, headers!.GetValue("x-tenant")));
+    }
+
+    /// <summary>
+    /// Without a tenant the call does not go out: ms-payments would not know whose account to quote.
+    /// </summary>
+    [Fact]
+    public async Task QuotePayoutAsync_WithoutTenant_Throws()
+    {
+        // Arrange
+        var paymentService = new PaymentService(new Mock<PaymentProto.PaymentClient>().Object, CreateUserContext(null, Guid.Empty).Object);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentException>(() => paymentService.QuotePayoutAsync(new QuotePayoutRequest(), CancellationToken.None));
+    }
+
     [Fact]
     public async Task RequestPayoutAsync_ValidRequest_SendsRequestAsIsAndReturnsResponse()
     {

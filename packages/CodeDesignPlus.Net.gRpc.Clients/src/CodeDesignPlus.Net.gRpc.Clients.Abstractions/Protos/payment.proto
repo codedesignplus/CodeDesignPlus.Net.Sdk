@@ -21,6 +21,10 @@ service Payment {
   rpc RequestPayout (RequestPayoutRequest) returns (RequestPayoutResponse);
   rpc GetPayout (GetPayoutRequest) returns (GetPayoutResponse);
 
+  // What a payout would cost and whether the gateway can pay it now: the gateway's tariff from the catalog of the tenant's
+  // country, the balance of the source account and the daily limit, asked live. It never creates a payout.
+  rpc QuotePayout (QuotePayoutRequest) returns (QuotePayoutResponse);
+
   // Splits what a payer paid on behalf of a third party: keeps the commission of the tenant's active rule and leaves the
   // rest pending to be paid to the beneficiary. One per reference: repeating it answers the one already created. A
   // business rejection is not a failed call: it comes in the response with its reason, code and message, and retrying it
@@ -188,8 +192,76 @@ message RequestPayoutRequest {
 }
 
 message RequestPayoutResponse {
+  // Empty when rejected.
   string payout_id = 1;
   PayoutStatus status = 2;
+
+  // Unspecified when the payout exists. A rejected request created nothing at the gateway: repeating it with the same id
+  // is safe once what was missing exists (for example, the balance).
+  PayoutRejection rejection = 3;
+
+  // Error code of ms-payments when rejected; empty if not.
+  string error_code = 4;
+
+  // The rejection message by language (en, es, fr, pt).
+  map<string, string> error_messages = 5;
+
+  // Reason given by the gateway when the payout failed at once.
+  optional string failure_reason = 6;
+}
+
+// Why a payout cannot be paid. The caller branches on it: a balance can be topped up and the request repeated; an
+// account without payments to third parties connected cannot pay until the tenant connects them.
+enum PayoutRejection {
+  PAYOUT_REJECTION_UNSPECIFIED = 0;
+  PAYOUT_REJECTION_PAYOUTS_NOT_CONNECTED = 1;
+  PAYOUT_REJECTION_BENEFICIARY_NOT_FOUND = 2;
+  PAYOUT_REJECTION_BELOW_MINIMUM = 3;
+  PAYOUT_REJECTION_INSUFFICIENT_GATEWAY_BALANCE = 4;
+  PAYOUT_REJECTION_DAILY_LIMIT_EXCEEDED = 5;
+  PAYOUT_REJECTION_INVALID_REQUEST = 6;
+}
+
+message QuotePayoutRequest {
+  // Travels in the request, not only in the header, so a worker without a user token can ask for it.
+  string tenant = 1;
+
+  // What reaches the beneficiary.
+  Amount amount = 2;
+
+  // Beneficiary registered in ms-payments, when known: a beneficiary that cannot be paid rejects the quote.
+  optional string beneficiaryId = 3;
+}
+
+message QuotePayoutResponse {
+  // Code of the gateway that would pay it.
+  string provider = 1;
+
+  // What reaches the beneficiary.
+  Amount amount = 2;
+
+  // Estimated tariff of the gateway for the payout, without its tax.
+  Amount fee = 3;
+
+  // Estimated tax on the tariff.
+  Amount fee_tax = 4;
+
+  // Estimated tax on the financial transaction the gateway charges on the movement, when the country has one.
+  Amount transaction_tax = 5;
+
+  // Everything that leaves the source account: amount + fee + fee tax + transaction tax.
+  Amount total = 6;
+
+  // Available balance of the source account at the gateway, when the gateway tells it.
+  Amount source_balance = 7;
+
+  // What the daily limit still allows today, when the gateway tells it.
+  Amount daily_available = 8;
+
+  // Unspecified when the gateway can pay it now.
+  PayoutRejection rejection = 9;
+  string error_code = 10;
+  map<string, string> error_messages = 11;
 }
 
 message GetPayoutRequest {

@@ -95,6 +95,21 @@ public class PaymentService(Payment.PaymentClient client, IUserContext userConte
     }
 
     /// <summary>
+    /// Quotes a payout without creating it.
+    /// </summary>
+    /// <param name="request">The tenant, the amount that reaches the beneficiary and, optionally, the beneficiary.</param>
+    /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>The quote, or the rejection.</returns>
+    /// <exception cref="ArgumentException">Thrown when the request does not carry a tenant.</exception>
+    public async Task<QuotePayoutResponse> QuotePayoutAsync(QuotePayoutRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
+
+        return await client.QuotePayoutAsync(request, BuildHeaders(request.Tenant), cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
     /// Splits what a payer paid on behalf of a third party, keeping the commission of the tenant's rule.
     /// </summary>
     /// <param name="request">The reference, the beneficiary user, the amount paid and the tenant.</param>

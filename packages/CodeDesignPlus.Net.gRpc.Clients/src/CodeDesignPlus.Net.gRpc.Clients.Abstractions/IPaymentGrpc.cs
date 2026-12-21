@@ -53,6 +53,20 @@ public interface IPaymentGrpc
     Task<GetPayoutResponse> GetPayoutAsync(GetPayoutRequest request, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Quotes a payout: the gateway's estimated tariff and taxes, the total that leaves the source account and whether the
+    /// gateway can pay it now. It never creates a payout.
+    /// </summary>
+    /// <remarks>
+    /// A payout the gateway cannot pay now is not a failed call: it comes in <see cref="QuotePayoutResponse.Rejection"/>,
+    /// <see cref="QuotePayoutResponse.ErrorCode"/> and <see cref="QuotePayoutResponse.ErrorMessages"/>. The tenant header is
+    /// taken from the request, so it can be called from a worker without an HTTP context.
+    /// </remarks>
+    /// <param name="request">The tenant, the amount that reaches the beneficiary and, optionally, the beneficiary.</param>
+    /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>The quote, or the rejection.</returns>
+    Task<QuotePayoutResponse> QuotePayoutAsync(QuotePayoutRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Splits what a payer paid on behalf of a third party: keeps the commission of the tenant's rule and leaves the rest pending to be paid to the beneficiary.
     /// </summary>
     /// <remarks>
