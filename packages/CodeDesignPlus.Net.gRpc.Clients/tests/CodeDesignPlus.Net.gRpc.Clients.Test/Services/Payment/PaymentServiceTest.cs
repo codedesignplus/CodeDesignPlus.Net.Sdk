@@ -156,6 +156,47 @@ public class PaymentServiceTest
         Assert.Equal(new string?[] { null, tenant }, new[] { headers!.Get("authorization")?.Value, headers!.GetValue("x-tenant") });
     }
 
+    /// <summary>
+    /// A worker asks for the disbursement without a token: the header is the tenant written in the request.
+    /// </summary>
+    [Fact]
+    public async Task RequestDisbursementAsync_FromWorker_SendsTenantOfTheRequestWithoutAuthorization()
+    {
+        // Arrange
+        var tenant = Guid.NewGuid().ToString();
+        var userContext = CreateUserContext(null, Guid.Empty);
+
+        Grpc.Core.Metadata? headers = null;
+
+        var mockClient = new Mock<PaymentProto.PaymentClient>();
+        mockClient
+            .Setup(m => m.RequestDisbursementAsync(It.IsAny<RequestDisbursementRequest>(), It.IsAny<Grpc.Core.Metadata>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .Callback<RequestDisbursementRequest, Grpc.Core.Metadata, DateTime?, CancellationToken>((_, h, _, _) => headers = h)
+            .Returns(GrpcUtil.CreateAsyncUnaryCall(new RequestDisbursementResponse { Rejection = DisbursementRejection.NoBeneficiary, ErrorCode = "211" }));
+
+        var paymentService = new PaymentService(mockClient.Object, userContext.Object);
+
+        // Act
+        var response = await paymentService.RequestDisbursementAsync(new RequestDisbursementRequest { Tenant = tenant, ReferenceId = Guid.NewGuid().ToString(), BeneficiaryUserId = Guid.NewGuid().ToString(), Amount = new Amount { Currency = "COP", Value = 1_000_000_00 } }, CancellationToken.None);
+
+        // Assert
+        Assert.Equal((DisbursementRejection.NoBeneficiary, null, tenant), (response.Rejection, headers!.Get("authorization")?.Value, headers!.GetValue("x-tenant")));
+    }
+
+    /// <summary>
+    /// Without a tenant the call does not go out: ms-payments would not know whose rule and beneficiary to use.
+    /// </summary>
+    [Fact]
+    public async Task RequestDisbursementAsync_WithoutTenant_Throws()
+    {
+        // Arrange
+        var userContext = CreateUserContext(null, Guid.Empty);
+        var paymentService = new PaymentService(new Mock<PaymentProto.PaymentClient>().Object, userContext.Object);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentException>(() => paymentService.RequestDisbursementAsync(new RequestDisbursementRequest(), CancellationToken.None));
+    }
+
     [Fact]
     public async Task RequestPayoutAsync_ValidRequest_SendsRequestAsIsAndReturnsResponse()
     {

@@ -20,6 +20,12 @@ service Payment {
   // Payment to a third party, one per request. It is closed by the provider's event, never by this call.
   rpc RequestPayout (RequestPayoutRequest) returns (RequestPayoutResponse);
   rpc GetPayout (GetPayoutRequest) returns (GetPayoutResponse);
+
+  // Splits what a payer paid on behalf of a third party: keeps the commission of the tenant's active rule and leaves the
+  // rest pending to be paid to the beneficiary. One per reference: repeating it answers the one already created. A
+  // business rejection is not a failed call: it comes in the response with its reason, code and message, and retrying it
+  // gives the same answer until what is missing exists (for example, the beneficiary).
+  rpc RequestDisbursement (RequestDisbursementRequest) returns (RequestDisbursementResponse);
 }
 
 message InitiatePaymentRequest {
@@ -204,4 +210,47 @@ message GetPayoutResponse {
 
   // Reason given by the provider when the payout failed.
   optional string failure_reason = 10;
+}
+
+// Why a disbursement was not created. The caller branches on it: a missing beneficiary can be registered and the
+// request repeated; an invalid request will not succeed as it is.
+enum DisbursementRejection {
+  DISBURSEMENT_REJECTION_UNSPECIFIED = 0;
+  DISBURSEMENT_REJECTION_NO_BENEFICIARY = 1;
+  DISBURSEMENT_REJECTION_INVALID_REQUEST = 2;
+}
+
+message RequestDisbursementRequest {
+  // Travels in the request, not only in the header: the call usually comes from a worker without a user token.
+  string tenant = 1;
+
+  // Id of what was paid in the calling module. It is also the id of the disbursement, so repeating it does not split twice.
+  string referenceId = 2;
+
+  // User who receives the money. It needs a beneficiary registered in ms-payments for the tenant.
+  string beneficiaryUserId = 3;
+
+  // What the payer paid, before the commission.
+  Amount amount = 4;
+}
+
+message RequestDisbursementResponse {
+  // Empty when rejected.
+  string disbursement_id = 1;
+
+  // Commission kept by the platform and what is left for the beneficiary. Empty when rejected.
+  Amount commission = 2;
+  Amount disbursed_amount = 3;
+
+  // Whether the reference already had its disbursement and this is the one created before.
+  bool already_existed = 4;
+
+  // Unspecified when the disbursement exists.
+  DisbursementRejection rejection = 5;
+
+  // Error code of ms-payments when rejected; empty if not.
+  string error_code = 6;
+
+  // The rejection message by language (en, es, fr, pt).
+  map<string, string> error_messages = 7;
 }

@@ -95,6 +95,21 @@ public class PaymentService(Payment.PaymentClient client, IUserContext userConte
     }
 
     /// <summary>
+    /// Splits what a payer paid on behalf of a third party, keeping the commission of the tenant's rule.
+    /// </summary>
+    /// <param name="request">The reference, the beneficiary user, the amount paid and the tenant.</param>
+    /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>Returns the disbursement with its commission, or the rejection.</returns>
+    /// <exception cref="ArgumentException">Thrown when the request does not carry a tenant.</exception>
+    public async Task<RequestDisbursementResponse> RequestDisbursementAsync(RequestDisbursementRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
+
+        return await client.RequestDisbursementAsync(request, BuildHeaders(request.Tenant), cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
     /// Builds the call headers: the caller's token when there is one, and the given tenant.
     /// </summary>
     private Grpc.Core.Metadata BuildHeaders(string tenant)

@@ -51,4 +51,19 @@ public interface IPaymentGrpc
     /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>Returns the payout and its current status.</returns>
     Task<GetPayoutResponse> GetPayoutAsync(GetPayoutRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Splits what a payer paid on behalf of a third party: keeps the commission of the tenant's rule and leaves the rest pending to be paid to the beneficiary.
+    /// </summary>
+    /// <remarks>
+    /// The reference is also the id of the disbursement, so repeating the request answers the one already created. A
+    /// business rejection is not a failed call: it comes in <see cref="RequestDisbursementResponse.Rejection"/>,
+    /// <see cref="RequestDisbursementResponse.ErrorCode"/> and <see cref="RequestDisbursementResponse.ErrorMessages"/>.
+    /// What can succeed on a retry fails the call. The tenant header is taken from the request, so it can be called from a
+    /// worker without an HTTP context.
+    /// </remarks>
+    /// <param name="request">The reference, the beneficiary user, the amount paid and the tenant.</param>
+    /// <param name="cancellationToken">Cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>The disbursement with its commission, or the rejection.</returns>
+    Task<RequestDisbursementResponse> RequestDisbursementAsync(RequestDisbursementRequest request, CancellationToken cancellationToken);
 }
