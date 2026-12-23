@@ -231,6 +231,10 @@ message QuotePayoutRequest {
 
   // Beneficiary registered in ms-payments, when known: a beneficiary that cannot be paid rejects the quote.
   optional string beneficiaryId = 3;
+
+  // Also report the collections in transit (see the response). It reads the gateway's settlements of the tenant first, so
+  // only a caller that compares the source balance with its books asks for it.
+  optional bool include_collections_in_transit = 4;
 }
 
 message QuotePayoutResponse {
@@ -262,6 +266,11 @@ message QuotePayoutResponse {
   PayoutRejection rejection = 9;
   string error_code = 10;
   map<string, string> error_messages = 11;
+
+  // Net (captured minus the gateway's fee and its tax) of the tenant's collections the gateway has captured and not yet
+  // moved into the source account: in no settlement it has paid. Only when asked for and known; empty when the
+  // settlements could not be read.
+  Amount collections_in_transit = 12;
 }
 
 message GetPayoutRequest {
