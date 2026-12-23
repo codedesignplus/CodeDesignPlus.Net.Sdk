@@ -291,6 +291,9 @@ message GetPayoutResponse {
 
   // Reason given by the provider when the payout failed.
   optional string failure_reason = 10;
+
+  // When the provider applied it (completed) or it was known it failed. Empty while it is open.
+  google.protobuf.Timestamp finished_at = 11;
 }
 
 // Why a disbursement was not created. The caller branches on it: a missing beneficiary can be registered and the
