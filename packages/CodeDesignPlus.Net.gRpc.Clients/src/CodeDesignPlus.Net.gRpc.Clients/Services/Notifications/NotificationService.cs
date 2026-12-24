@@ -79,6 +79,11 @@ public class NotificationService : INotificationGrpc, IDisposable, IAsyncDisposa
                 await call.RequestStream.CompleteAsync();
                 await responseTask;
             }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && token.IsCancellationRequested)
+            {
+                // Al apagar, el stream abierto termina con Cancelled: lo cancelamos nosotros, no fallo nada.
+                break;
+            }
             catch (RpcException ex)
             {
                 logger.LogError(ex, "gRPC Error in {StreamName}. Reconnecting in 5s...", streamName);

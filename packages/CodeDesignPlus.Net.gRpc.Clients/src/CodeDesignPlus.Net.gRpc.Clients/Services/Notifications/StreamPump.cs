@@ -84,6 +84,11 @@ internal sealed class StreamPump<TResponse>
             {
                 break;
             }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && token.IsCancellationRequested)
+            {
+                // Al apagar, el stream abierto termina con Cancelled: lo cancelamos nosotros, no fallo nada.
+                break;
+            }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Error in {StreamName}. Reconnecting in 5s...", streamName);

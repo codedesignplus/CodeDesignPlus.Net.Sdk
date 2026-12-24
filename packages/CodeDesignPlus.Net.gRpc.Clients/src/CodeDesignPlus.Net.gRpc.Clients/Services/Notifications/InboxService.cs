@@ -59,13 +59,23 @@ public class InboxService : IInboxGrpc, IDisposable, IAsyncDisposable
 
             return ack.Success;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !IsCancelledByCaller(ex, cancellationToken))
         {
             logger.LogWarning(ex, "Inbox resolve of {Kinds} for {Module}/{AggregateId} failed", string.Join(",", request.Kinds), request.Resource?.Module, request.Resource?.AggregateId);
 
             return false;
         }
     }
+
+    /// <summary>
+    /// Whether the call ended because whoever called <see cref="ResolveAsync"/> cancelled it.
+    /// </summary>
+    /// <remarks>
+    /// gRPC reports a cancelled call as an <see cref="Grpc.Core.RpcException"/> with <c>Cancelled</c>, not as an
+    /// <see cref="OperationCanceledException"/>. With the caller's token cancelled it is not a failed resolve: it goes up
+    /// like any other cancellation instead of being logged as one.
+    /// </remarks>
+    private static bool IsCancelledByCaller(Exception exception, CancellationToken cancellationToken) => cancellationToken.IsCancellationRequested && exception is Grpc.Core.RpcException { StatusCode: Grpc.Core.StatusCode.Cancelled };
 
     /// <summary>Cierra la cola y espera a que la tarea de fondo termine.</summary>
     public async ValueTask DisposeAsync()

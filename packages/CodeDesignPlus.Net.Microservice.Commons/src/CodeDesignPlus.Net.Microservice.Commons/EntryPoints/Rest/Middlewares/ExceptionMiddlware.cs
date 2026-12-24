@@ -43,6 +43,12 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
     });
 
     /// <summary>
+    /// Status recorded when the caller closed the request before the answer: 499, the convention nginx set and the
+    /// gateways and access logs read. It is not in <see cref="HttpStatusCode"/> because no RFC defines it.
+    /// </summary>
+    private const int ClientClosedRequest = 499;
+
+    /// <summary>
     /// Invokes the middleware to handle the HTTP context.
     /// </summary>
     /// <param name="context">The HTTP context.</param>
@@ -52,6 +58,17 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
         try
         {
             await next(context);
+        }
+        catch (Exception ex) when (CallerCancellation.IsCancelledByCaller(ex, context.RequestAborted))
+        {
+            // Quien llama se fue (el navegador abandono la pagina, otro micro cancelo): aqui no fallo nada. Se deja
+            // constancia sin stack para que no dispare alertas, y no se escribe cuerpo porque ya nadie lo lee.
+            logger.LogInformation("The request {Method} {Path} was canceled by the caller ({ExceptionType}).", context.Request.Method, context.Request.Path.Value, ex.GetType().Name);
+
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = ClientClosedRequest;
+            }
         }
         catch (ValidationException ex)
         {

@@ -31,6 +31,10 @@ public class ErrorInterceptor(ILogger<ErrorInterceptor> logger) : Interceptor
         {
             return await continuation(request, context);
         }
+        catch (Exception ex) when (CallerCancellation.IsCancelledByCaller(ex, context.CancellationToken))
+        {
+            throw HandleCallerCancellation(ex, context);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error occurred during unary server call");
@@ -55,6 +59,10 @@ public class ErrorInterceptor(ILogger<ErrorInterceptor> logger) : Interceptor
         try
         {
             return await continuation(requestStream, context);
+        }
+        catch (Exception ex) when (CallerCancellation.IsCancelledByCaller(ex, context.CancellationToken))
+        {
+            throw HandleCallerCancellation(ex, context);
         }
         catch (Exception ex)
         {
@@ -83,6 +91,10 @@ public class ErrorInterceptor(ILogger<ErrorInterceptor> logger) : Interceptor
         {
             await continuation(request, responseStream, context);
         }
+        catch (Exception ex) when (CallerCancellation.IsCancelledByCaller(ex, context.CancellationToken))
+        {
+            throw HandleCallerCancellation(ex, context);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error occurred during server streaming server call");
@@ -110,11 +122,40 @@ public class ErrorInterceptor(ILogger<ErrorInterceptor> logger) : Interceptor
         {
             await continuation(requestStream, responseStream, context);
         }
+        catch (Exception ex) when (CallerCancellation.IsCancelledByCaller(ex, context.CancellationToken))
+        {
+            throw HandleCallerCancellation(ex, context);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error occurred during duplex streaming call");
             throw HandleException(ex);
         }
+    }
+
+    /// <summary>
+    /// Records a call the caller abandoned and answers it with the status the caller already has.
+    /// </summary>
+    /// <remarks>
+    /// Nothing failed on this side, so it is not an error and carries no stack. When the caller's deadline is what
+    /// expired, it goes as a warning: the caller did not leave on its own, it gave up waiting, and a slow method is
+    /// worth seeing. The status mirrors the cause so a caller that still reads it knows which one happened.
+    /// </remarks>
+    /// <param name="exception">The cancellation that ended the call.</param>
+    /// <param name="context">Server call context.</param>
+    /// <returns>An RpcException with <see cref="StatusCode.Cancelled"/> or <see cref="StatusCode.DeadlineExceeded"/>.</returns>
+    private RpcException HandleCallerCancellation(Exception exception, ServerCallContext context)
+    {
+        if (context.Deadline <= DateTime.UtcNow)
+        {
+            logger.LogWarning("The call {Method} exceeded the deadline set by the caller ({ExceptionType}).", context.Method, exception.GetType().Name);
+
+            return new RpcException(new Status(StatusCode.DeadlineExceeded, "Deadline exceeded"));
+        }
+
+        logger.LogInformation("The call {Method} was canceled by the caller ({ExceptionType}).", context.Method, exception.GetType().Name);
+
+        return new RpcException(new Status(StatusCode.Cancelled, "Call canceled by the client"));
     }
 
     /// <summary>
