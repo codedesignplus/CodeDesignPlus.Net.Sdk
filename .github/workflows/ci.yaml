@@ -14,9 +14,13 @@ env:
   IS_BETA: ${{ github.ref == 'refs/heads/dev' }}
 jobs:
 
+  enum-inventory:
+    uses: codedesignplus/workflows/.github/workflows/enum-inventory.yaml@main
+
   build:
     name: Build .Net
     runs-on: ubuntu-latest
+    needs: enum-inventory
     permissions:
       contents: write
       packages: write
