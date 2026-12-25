@@ -13,29 +13,6 @@ namespace CodeDesignPlus.Net.gRpc.Clients.Test.Services.Notifications;
 public class StreamShutdownCancellationTest
 {
     [Fact]
-    public async Task DisposeAsync_NotificationStreamCancelledWhileWriting_DoesNotLogError()
-    {
-        // Arrange
-        var logger = new RecordingLogger<NotificationService>();
-        var writing = new TaskCompletionSource();
-        var client = new Mock<Notifier.NotifierClient>();
-        client
-            .Setup(x => x.SendToUser(It.IsAny<Metadata>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
-            .Returns(() => DuplexCall<NotificationUserRequest, NotificationResponse>(new CancelledWriter<NotificationUserRequest>(writing)));
-
-        var service = new NotificationService(client.Object, logger);
-
-        await service.SendToUserAsync(new NotificationUserRequest(), CancellationToken.None);
-        await writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        // Act
-        await service.DisposeAsync();
-
-        // Assert
-        Assert.DoesNotContain(logger.Entries, x => x.Level == LogLevel.Error);
-    }
-
-    [Fact]
     public async Task DisposeAsync_InboxStreamCancelledWhileWriting_DoesNotLogError()
     {
         // Arrange

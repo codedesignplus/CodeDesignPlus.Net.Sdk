@@ -7,9 +7,8 @@ namespace CodeDesignPlus.Net.gRpc.Clients.Services.Notifications;
 /// Bombea una cola en memoria hacia un stream bidireccional de gRPC, reconectando cuando se cae.
 /// </summary>
 /// <remarks>
-/// Es el patron que ya usaba <see cref="NotificationService"/> repetido tres veces; aqui se saca a un
-/// solo sitio porque los dos clientes nuevos suman tres streams mas y el patron tiene una parte facil de
-/// equivocar: la tarea que lee el stream de respuesta tiene que correr <b>a la vez</b> que la escritura,
+/// Vive en un solo sitio porque la bandeja y el canal en vivo suman tres streams y el patron tiene una parte
+/// facil de equivocar: la tarea que lee el stream de respuesta tiene que correr <b>a la vez</b> que la escritura,
 /// no despues, o el emisor se bloquea cuando el servidor llena su ventana.
 /// <para>
 /// La cola vive en memoria: si el pod emisor se reinicia, lo encolado se pierde en silencio. Es
@@ -20,6 +19,11 @@ namespace CodeDesignPlus.Net.gRpc.Clients.Services.Notifications;
 /// <typeparam name="TResponse">El tipo del acuse que devuelve el servidor.</typeparam>
 internal sealed class StreamPump<TResponse>
 {
+    /// <summary>
+    /// La espera antes de reabrir un stream que se cayó.
+    /// </summary>
+    internal static TimeSpan ReconnectDelay { get; set; } = TimeSpan.FromSeconds(5);
+
     private readonly ILogger logger;
     private readonly string streamName;
     private readonly Func<TResponse, (bool Success, string Message)> readAck;
@@ -80,7 +84,7 @@ internal sealed class StreamPump<TResponse>
                 await call.RequestStream.CompleteAsync();
                 await responseTask;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 break;
             }
@@ -89,13 +93,43 @@ internal sealed class StreamPump<TResponse>
                 // Al apagar, el stream abierto termina con Cancelled: lo cancelamos nosotros, no fallo nada.
                 break;
             }
+            catch (OperationCanceledException ex)
+            {
+                // Nadie pidio parar: la cancelacion es de una dependencia. Salir aqui cerraba el canal para siempre y sin
+                // registro, mientras la cola seguia creciendo (Kappali pendings/813).
+                logger.LogWarning(ex, "{StreamName} was cancelled by something other than the shutdown. Reconnecting in {Delay}...", streamName, ReconnectDelay);
+
+                if (!await WaitToReconnectAsync(token))
+                {
+                    break;
+                }
+            }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error in {StreamName}. Reconnecting in 5s...", streamName);
+                logger.LogError(ex, "Error in {StreamName}. Reconnecting in {Delay}...", streamName, ReconnectDelay);
 
-                try { await Task.Delay(5000, token); }
-                catch (OperationCanceledException) { break; }
+                if (!await WaitToReconnectAsync(token))
+                {
+                    break;
+                }
             }
+        }
+    }
+
+    /// <summary>
+    /// Espera antes de reconectar. Devuelve <c>false</c> si el apagado llega durante la espera.
+    /// </summary>
+    private static async Task<bool> WaitToReconnectAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(ReconnectDelay, token);
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
     }
 }

@@ -6,7 +6,7 @@ namespace CodeDesignPlus.Net.gRpc.Clients.Abstractions;
 /// <remarks>
 /// Aqui van solo los avisos del sistema: licencias, facturacion de la plataforma y su plan con el proveedor de factura electronica. Los de negocio de Kappali
 /// (cuentas de cobro, PQRS, porteria, asambleas…) siguen en <c>Kappali.Net.Common.Notifications.NotificationKinds</c>,
-/// del SDK de Kappali; este SDK no conoce ninguno. Vive junto a <see cref="INotificationGrpc"/> y
+/// del SDK de Kappali; este SDK no conoce ninguno. Vive junto a <see cref="IInboxGrpc"/> y
 /// <see cref="NotificationIds"/> porque es lo que ya consume cualquier micro que avisa, sin dependencias nuevas.
 /// <para>
 /// ms-notification no interpreta la clave: la guarda y la entrega como texto, y el frontend decide como se presenta.
